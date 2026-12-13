@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.ipynb_checkpoints/
+.venv/
+env/
+
+# Compilados (C/C++/Fortran, extensiones de Python)
+*.so
+*.o
+*.mod
+*.a
+*.dll
+*.dylib
+build/
+dist/
+
+# Salidas de compilación
+compile_out.txt
+compile_err.txt
+
+# Sistema
+.DS_Store
