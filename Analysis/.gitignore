@@ -1,0 +1,14 @@
+# Analysis/.gitignore
+# Salidas de simulaciones y análisis (pesadas, reproducibles desde el código)
+output/
+
+# Figuras generadas localmente; las curadas van en docs/figures/
+figures/
+plots/
+
+# Cachés locales
+*.log
+*.pkl
+
+# Submit
+submit_plots/

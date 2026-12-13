@@ -1,0 +1,252 @@
+"""
+Script to generate Lagrangian radii comparison plots for simulations.
+
+This script creates plots showing Lagrangian radii evolution for different
+gas fractions (0%, 5%, 10%, 20%) for a given model.
+Data should already be precomputed using prepare_data.py.
+"""
+
+import argparse
+import numpy as np
+from amuse.units import units
+import matplotlib.cm as cm
+
+import directories_dict as dd
+from plot_utils.lagrangian_radius_plotter import plot_lagrangian_radii_comparison
+import os
+
+###--------- Initialization
+print('Librerias de python cargadas', flush = True)
+
+
+###-------------------------------------------------------------------------------------------------
+def make_lagrangian_radii_plots(model_name, base_save_path='',
+                                mass_fractions=np.array([0.1, 0.3, 0.5, 0.7, 0.9]),
+                                time_limit=None, y_limits=None, particle_type='stars',
+                                use_bound_only=True, colormap=cm.coolwarm):
+    """
+    Generate Lagrangian radii comparison plots for a model.
+
+    Creates plots comparing different gas fractions (0%, 5%, 10%, 20%) for
+    the specified particle type.
+
+    Parameters:
+    ----------
+    model_name : str
+        Model identifier (A, B, C, etc.)
+    base_save_path : str, optional
+        Base directory where data files are stored. Default is ''.
+    mass_fractions : array_like, optional
+        Mass fractions for Lagrangian radii calculation.
+        Default is [0.1, 0.3, 0.5, 0.7, 0.9].
+    time_limit : Amuse quantity, optional
+        Maximum time for x-axis in years. Default is None.
+    y_limits : tuple, optional
+        Y-axis limits (min, max) in parsecs. Default is None.
+    particle_type : str, optional
+        Type of particles ('stars', 'gas', 'all'). Default is 'stars'.
+    use_bound_only : bool, optional
+        If True, use only bound stars. Default is True.
+    colormap : matplotlib colormap, optional
+        Colormap for plot lines. Default is cm.coolwarm.
+
+    Returns:
+    -------
+    None
+        Displays or saves the figure.
+    """
+    print(f'Generating Lagrangian radii plots for particle type: {particle_type}', flush=True)
+    print(f'Model: {model_name}', flush=True)
+
+    # Sort mass fractions from smallest to largest
+    mass_fractions_sorted = np.sort(mass_fractions)
+
+    # Define gas fractions and labels based on particle type
+    if particle_type == 'stars':
+        gas_fractions = ['0', '5', '10', '20']
+        simulation_labels = ['0%', '5%', '10%', '20%']
+    else:
+        gas_fractions = ['5', '10', '20']
+        simulation_labels = ['5%', '10%', '20%']
+
+    # Build list of save directories where HDF5 files are stored
+    save_directories = []
+
+    for gas_fraction in gas_fractions:
+        # Path to directory containing LagrangianRadii_*.hdf5 files
+        data_dir = f'{base_save_path}data/mf_{gas_fraction}/'
+        save_directories.append(data_dir)
+        print(f'  Data directory: {data_dir}', flush=True)
+
+    print('', flush=True)
+    print('Generating plot...', flush=True)
+
+    # Determine save path for the plot and create directory if needed
+    if use_bound_only:
+        plot_save_path = f'{base_save_path}ligated/'
+    else:
+        plot_save_path = f'{base_save_path}unbound/'
+
+    # Create directory if it doesn't exist
+    os.makedirs(plot_save_path, exist_ok=True)
+
+    # Generate the comparison plot
+    plot_lagrangian_radii_comparison(
+        save_directories=save_directories,
+        simulation_labels=simulation_labels,
+        particle_type=particle_type,
+        mass_fractions=mass_fractions_sorted,
+        save=True,
+        save_path=plot_save_path,
+        use_bound_only=use_bound_only,
+        xlim=time_limit,
+        ylim=y_limits,
+        colormap=colormap
+    )
+
+    print('Done!', flush=True)
+
+
+###-------------------------------------------------------------------------------------------------
+def main_plots(model_name, mass_fractions, y_limits=None, use_bound_only=True,
+               particle_type='stars', time_limit=None, output_file_path=''):
+    """
+    Wrapper function to generate plots for a specific model.
+
+    Parameters:
+    ----------
+    model_name : str
+        Model identifier (A, B, C, etc.)
+    mass_fractions : array_like
+        Mass fractions to plot (e.g., [0.1, 0.3, 0.5, 0.7, 0.9])
+    y_limits : tuple, optional
+        Y-axis limits (min, max) in parsecs. Default is None.
+    use_bound_only : bool, optional
+        If True, use only bound stars. Default is True.
+    particle_type : str, optional
+        Type of particles ('stars', 'gas', 'all'). Default is 'stars'.
+    time_limit : float, optional
+        Maximum time for x-axis in years. Default is None.
+    output_file_path : str, optional
+        Base output directory for plots. Default is ''.
+
+    Returns:
+    -------
+    None
+    """
+
+    # Base path where data files are stored (generated by prepare_data.py)
+    base_data_path = f'{output_file_path}Model_{model_name}/'
+
+    print('', flush=True)
+
+    # Generate plots
+    make_lagrangian_radii_plots(
+        model_name=model_name,
+        base_save_path=base_data_path,
+        mass_fractions=mass_fractions,
+        time_limit=time_limit,
+        y_limits=y_limits,
+        particle_type=particle_type,
+        use_bound_only=use_bound_only,
+        colormap=cm.coolwarm
+    )
+
+    print('', flush=True)
+
+
+###-------------------------------------------------------------------------------------------------
+def main():
+    """Main function to parse arguments and generate Lagrangian radii plots."""
+
+    parser = argparse.ArgumentParser(
+        description='Generate Lagrangian radii comparison plots for simulations'
+    )
+
+    # Required arguments
+    parser.add_argument('--model', '-m', required=True, type=str,
+                        help='Model name (A, B, C, D, F, H, I, J, K, L, M, N)')
+
+    # Time and axis limits
+    parser.add_argument('--time-plot', type=float, default=-1,
+                        help='Maximum time for x-axis in years (default: full range)')
+    parser.add_argument('--y-inf', type=float, default=None,
+                        help='Lower Y-axis limit in parsecs')
+    parser.add_argument('--y-sup', type=float, default=None,
+                        help='Upper Y-axis limit in parsecs')
+
+    # mass fraction and output file path
+    parser.add_argument('--mass-fractions', type=float, nargs='+',
+                        default=[0.1, 0.3, 0.5, 0.7, 0.9],
+                        help='Mass fractions to plot (e.g., 0.1 0.3 0.5 0.7 0.9)')
+    parser.add_argument('--out-file-path', type=str,
+                        default='',
+                        help='Path to output file (e.g. /home/user/output/)')
+
+    # Control flags
+    parser.add_argument('--use-ligated', type=int, choices=[0, 1], default=1,
+                        help='Use bound stars (1=Yes, 0=No) (default: 1)')
+    parser.add_argument('--dostars', type=int, choices=[0, 1], default=1,
+                        help='Plot stars (1=Yes, 0=No) (default: 1)')
+    parser.add_argument('--dogas', type=int, choices=[0, 1], default=1,
+                        help='Plot gas (1=Yes, 0=No) (default: 1)')
+    parser.add_argument('--doall', type=int, choices=[0, 1], default=1,
+                        help='Plot stars+gas (1=Yes, 0=No) (default: 1)')
+
+    args = parser.parse_args()
+
+    # Convert parameters
+    use_bound_only = bool(args.use_ligated)
+
+    # Set time limit
+    if args.time_plot is not None and args.time_plot > 0:
+        time_limit = [0, args.time_plot] | units.Myr
+    else:
+        time_limit = None
+
+    # Set Y limits
+    if args.y_inf is not None and args.y_sup is not None and args.y_inf < args.y_sup:
+        y_limits = [args.y_inf, args.y_sup] | units.pc
+    else:
+        y_limits = None
+
+    # Generate plots for each requested particle type
+    mass_fractions = np.array(args.mass_fractions)
+    output_file_path = args.out_file_path
+
+    if bool(args.dostars):
+        main_plots(
+            model_name=args.model,
+            mass_fractions=mass_fractions,
+            y_limits=y_limits,
+            use_bound_only=use_bound_only,
+            particle_type='stars',
+            time_limit=time_limit,
+            output_file_path=output_file_path
+        )
+
+    if bool(args.dogas):
+        main_plots(
+            model_name=args.model,
+            mass_fractions=mass_fractions,
+            y_limits=y_limits,
+            use_bound_only=use_bound_only,
+            particle_type='gas',
+            time_limit=time_limit,
+            output_file_path=output_file_path
+        )
+
+    if bool(args.doall):
+        main_plots(
+            model_name=args.model,
+            mass_fractions=mass_fractions,
+            y_limits=y_limits,
+            use_bound_only=use_bound_only,
+            particle_type='all',
+            time_limit=time_limit,
+            output_file_path=output_file_path
+        )
+
+
+if __name__ == "__main__":
+    main()
