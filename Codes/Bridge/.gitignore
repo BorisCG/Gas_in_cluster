@@ -1,0 +1,6 @@
+# --- Archivos de terceros, pendientes de permiso de autor ---
+# No versionar hasta obtener autorización. Si se obtiene,
+# eliminar (o comentar) estas dos líneas.
+*.f90
+*.cu
+*.so
