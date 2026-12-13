@@ -22,3 +22,5 @@ compile_err.txt
 
 # Sistema
 .DS_Store
+.idea/
+*.log
