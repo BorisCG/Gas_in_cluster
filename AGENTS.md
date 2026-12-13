@@ -95,7 +95,7 @@ When documenting them, add: `# FROZEN: imported by <files>`.
 ## Verification
 
 - Syntax: `/home/boris/Amuse-env/bin/python -m compileall -q Codes Analysis`
-- Dead code: `ruff check --select F401,F811,F821,F841`
+- Lint: `/home/boris/Amuse-env/bin/ruff check --select F401,F811,F821,F841 Codes Analysis`
 - Never run a full simulation unless explicitly asked. Smoke tests must use
   small `n_gas`/`n_stars`, a short `t_end`, and `path_write` under
   `/tmp/opencode/`. Never write into `Analysis/output/`.
