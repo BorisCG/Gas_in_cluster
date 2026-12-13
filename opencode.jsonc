@@ -8,10 +8,10 @@
     { "action": "edit",  "resource": "*", "effect": "allow" },
     { "action": "shell", "resource": "*", "effect": "allow" },
 
-    { "action": "shell", "resource": "git push*",  "effect": "ask" },
-    { "action": "shell", "resource": "git commit*", "effect": "ask" },
-    { "action": "shell", "resource": "sbatch*",    "effect": "ask" },
-    { "action": "shell", "resource": "scancel*",   "effect": "ask" },
-    { "action": "shell", "resource": "rm -rf*",    "effect": "ask" }
+    { "action": "shell", "resource": "*git push*",   "effect": "ask" },
+    { "action": "shell", "resource": "*git commit*", "effect": "ask" },
+    { "action": "shell", "resource": "*sbatch*",     "effect": "ask" },
+    { "action": "shell", "resource": "*scancel*",    "effect": "ask" },
+    { "action": "shell", "resource": "*rm -rf*",     "effect": "ask" }
   ]
 }
