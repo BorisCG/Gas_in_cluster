@@ -32,8 +32,13 @@ Data flow: `Codes` -> HDF5 snapshots + CSV info -> `Analysis` -> tables/figures.
 - Every shell call starts a fresh shell, so `source activate` does not persist
   between calls. Use the absolute interpreter:
       /home/boris/Amuse-env/bin/python ...
-- For running simulations specifically, instead of python3 file.py should use:
+- For running simulations, use the AMUSE launcher instead of plain `python3`:
       /home/boris/amuse/amuse.sh file.py
+  It sets `PYTHONPATH` to the AMUSE sources and runs the venv interpreter.
+  It does not activate the venv, so installing packages requires
+  `/home/boris/Amuse-env/bin/pip`. Run it from the directory the script
+  expects (see below).
+- Do not install packages or modify the venv without asking.
 - Several modules depend on the working directory:
       Codes/         -> `from Gravity import Gravity`
       Codes/Bridge/  -> `import Bridge`, `import kick_f`, `import Accretion`
@@ -41,6 +46,7 @@ Data flow: `Codes` -> HDF5 snapshots + CSV info -> `Analysis` -> tables/figures.
 
 ## Rules for documentation work
 
+Applies to `scribe`, `mapper` and `physicist`:
 - Document, do not refactor: only docstrings, comments and files under `docs/`.
 - Never change signatures, default values, numerical constants or call order.
 - Never rename or delete module-level names; other files import them.
@@ -50,6 +56,15 @@ Data flow: `Codes` -> HDF5 snapshots + CSV info -> `Analysis` -> tables/figures.
   permission. Document only the Python interface that wraps them.
 - Write docstrings and documentation in English.
 - One commit per module, e.g. `docs: document Gravity.py`.
+
+## Rules for cleanup work
+
+Separate phase; never mix cleanup and documentation in one commit:
+- Removing a module-level name requires proof: `git grep -nw <name>` plus
+  `grep -rn <name>` over the workspace, including untracked scripts.
+- Only function-local unused variables are safe to delete: `ruff check --select F841`.
+- One commit per removal, so every change is individually revertible.
+- Run `debug` (syntax + imports) after each removal.
 
 ## Known broken local imports
 
