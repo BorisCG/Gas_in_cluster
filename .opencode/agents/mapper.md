@@ -1,6 +1,7 @@
 ---
 description: Builds a structured technical inventory of one Python module (public API, units, I/O, cross-file contracts, risks). Read-only, never edits or runs anything
 mode: subagent
+model: opencode/deepseek-v4.1-flash-free
 permissions:
   - action: edit
     resource: "*"
