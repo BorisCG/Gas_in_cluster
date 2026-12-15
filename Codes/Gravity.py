@@ -235,6 +235,14 @@ class Gravity:
         """Local copy of the code particles used during collisions."""
         return self.local_bodies
     @property
+    def channel_code_to_local(self):
+        """Channel copying wrapped-code particles into ``local_bodies``."""
+        return self.chan_to_part
+    @property
+    def channel_local_to_code(self):
+        """Channel copying ``local_bodies`` into the wrapped code."""
+        return self.chan_to_code
+    @property
     def smoothing_eps2(self):
         """Squared softening length ``epsilon_squared`` of the code."""
         return self.code.parameters.epsilon_squared

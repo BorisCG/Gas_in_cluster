@@ -32,21 +32,31 @@ Physics
   distant escaping star cannot drag the core centre (as a plain centre of mass
   would).
 
+Particle sets and channels
+--------------------------
+Before ``setup`` creates the PH4 code, particles live in an initial set
+(``_initial_particles``). Once ``Gravity`` is built, ``self.particles`` is a
+property returning ``stars_code.nbody_particles`` (the local copy inside
+``Gravity``), which carries the driver's ``escaped`` and ``index`` attributes;
+``self.code_particles`` returns the PH4-owned particle set. The two AMUSE
+channels are owned by ``Gravity`` and exposed as ``channel_code_to_local``
+and ``channel_local_to_code``; the initial set is released after
+``initialize_code``.
+
 Files and time convention
 -------------------------
 All outputs go under ``<path>`` (must end with ``/``):
 - ``stars_0``, ``stars_<N>``: HDF5 snapshots (AMUSE ``write_set_to_file``).
-- ``restart_stars``: HDF5 checkpoint written by ``restart_codes`` (not read
-  automatically by ``setup``, which resumes from the last ``stars_<N>``).
 - ``sim_data/snapshot_info.csv`` and ``sim_data/escaping_info.csv``: see
   ``docs/reference/output-files.md``.
 - ``sim_data/Initial_parameters.txt``: PH4 parameter dump.
 - ``sim_data/collision_info.csv`` and ``sim_data/collision_energy_loss.csv``:
   written by ``Gravity``.
 
-The PH4 code always starts at ``model_time = 0``; absolute epoch time is kept
-in ``self.time_simulation`` and added to ``model_time`` whenever times are
-printed or written.
+PH4 is initialized at the absolute epoch time with ``code.set_time(...)`` and
+``evolve_model`` works entirely in absolute time; snapshots and CSV rows store
+``stars_code.model_time`` directly. After a code restart the new PH4 instance
+is set back to the same absolute time.
 
 Notes
 -----
@@ -55,7 +65,8 @@ Notes
 - ``sys.path.append('/home/bcuevas/')`` is a legacy cluster path; it is
   harmless when the directory does not exist.
 - See ``docs/codes/ph4_gravity.md`` for the runtime checks and known
-  limitations (escape criteria, restart timing, parameter dump warnings).
+  limitations (escape criteria, parameter dump warnings, no final snapshot
+  forced at ``t_end``).
 """
 
 ###--- Libraries to be used ---###
@@ -139,12 +150,15 @@ class Ph4Gravity:
     converter : nbody_system.nbody_to_si
         Unit converter defined by ``total_mass`` and ``r_scale``.
     particles : Particles
-        Driver particle set. After ``setup`` it contains the attributes
-        ``radius``, ``index``, ``escaped`` and the PH4-derived channels.
+        Property: the initial set before ``setup`` creates the code, then
+        ``stars_code.nbody_particles`` (local copy) with ``radius``,
+        ``index``, ``escaped`` and the PH4-derived attributes.
+    code_particles : Particles
+        Property returning ``stars_code.particles`` (PH4-owned set).
     stars_code : Gravity
         Wrapped PH4 code and collision handler, created by ``initialize_code``.
     time_simulation : Quantity
-        Absolute epoch time [yr] of the current state.
+        Absolute simulation time [yr] of the current state.
     last_snap : int
         Index of the most recent snapshot ``stars_<N>``.
     status : str
@@ -206,8 +220,27 @@ class Ph4Gravity:
 
         if self.escaping_info.tell() == 0:
             self.escaping_info.write(
-                'N_snap,time_sim_yr,desc_pc,Index,mass_MSun,x_pc,y_pc,z_pc,vx [m/s],vy [m/s],vz [m/s],radius_RSun,Epot [m**2*s**-2],Ek [m**2*s**-2]' + '\n')
+                'N_snap,time_sim_yr,desc_pc,Index,mass_MSun,'
+                'x_pc,y_pc,z_pc,vx [m/s],vy [m/s],vz [m/s],'
+                'radius_RSun,Epot_code_specific [m**2*s**-2],'
+                'Ek_core_specific [m**2*s**-2]' + '\n')
             self.escaping_info.flush()
+
+    @property
+    def particles(self):
+        """Working particles: initial set before setup, Gravity local copy after."""
+        if getattr(self, 'stars_code', None) is None:
+            return self._initial_particles
+        return self.stars_code.nbody_particles
+
+    @particles.setter
+    def particles(self, value):
+        self._initial_particles = value
+
+    @property
+    def code_particles(self):
+        """Particle set owned by the PH4 code."""
+        return self.stars_code.particles
     
     def setup(self, mode_nbody = 'cpu', n_workers_nbody = 8):
         """Initialize particles, the PH4 code and the particle channels.
@@ -221,14 +254,16 @@ class Ph4Gravity:
 
         Notes
         -----
-        With ``self.restart=True``, reads the last ``stars_<N>`` snapshot
-        (ordered by filename length), requires the ``radius`` and ``index``
-        channels, and takes the epoch from the HDF5 timestamp. Otherwise calls
+        With ``self.restart=True``, reads the highest-numbered ``stars_<N>``
+        snapshot (numeric suffix), requires ``radius`` and ``index``, and
+        takes the epoch from the HDF5 timestamp. Otherwise calls
         ``initialize_plummer_model`` and writes ``stars_0``.
 
-        Then calls ``initialize_code``, creates three AMUSE channels, copies
-        all attributes from gravity particles to ``self.particles``, writes the
-        ``snapshot_info.csv`` header if needed, and calls ``print_stats``.
+        Then calls ``initialize_code`` (which sets the absolute PH4 time and
+        creates the two channels inside ``Gravity``), copies all code particle
+        attributes into the local working set via ``channel_code_to_local``,
+        writes the ``snapshot_info.csv`` header if needed, and calls
+        ``print_stats``.
         """
         # initialize particles distribution (gas and stars)
         if self.restart:
@@ -236,16 +271,15 @@ class Ph4Gravity:
             # Code for restarting from last snap
             print('#-----------------------------',flush=True)
             print('#  Restarting particles ...', flush=True)
-        
-            content = os.listdir(self.path)
             
             # stars files
-            stars_files = list(filter(lambda x: x[:6] == 'stars_', content))
-            self.last_snap = len(stars_files) - 1
-            stars_f = sorted(sorted(stars_files), key = len)
-            stars_last = stars_f[self.last_snap]
-            self.last_snap = int(stars_last[6:])
-            self.particles = read_set_from_file(self.path + stars_last, format='hdf5', close_file=True)
+            snap_nums = [int(name[6:]) for name in os.listdir(self.path)
+                         if name.startswith('stars_') and name[6:].isdigit()]
+            assert snap_nums, f'No stars_* snapshots found in {self.path}'
+            self.last_snap = max(snap_nums)
+            stars_last = f'stars_{self.last_snap}'
+            self.particles = read_set_from_file(self.path + stars_last,
+                                                format='hdf5', close_file=True)
             
             # Verify stars particles has radius, index
             assert hasattr(self.particles, 'radius'), '#  Particle radius is not defined'
@@ -274,12 +308,8 @@ class Ph4Gravity:
         self.initialize_code(mode_nbody = mode_nbody, n_workers_nbody = n_workers_nbody)
         print('#  Codes initialized.', flush=True)
         
-        # add particles and create channels
-        self.channel_from_proto_stars_to_gravity=self.particles.new_channel_to(self.stars_code.particles)
-        self.channel_from_proto_stars_to_local = self.particles.new_channel_to(self.stars_code.local_bodies)
-        self.channel_from_gravity_to_proto_stars=self.stars_code.particles.new_channel_to(self.particles)
-        self.channel_from_gravity_to_proto_stars.copy_all_attributes()
-        print('#  Channels done!', flush=True)
+        # add particles and synchronize channels
+        self.stars_code.channel_code_to_local.copy_all_attributes()
         print('#', flush=True)
         print('#-----------------------------', flush=True)
 
@@ -328,8 +358,11 @@ class Ph4Gravity:
         -----
         Parameters must be set *after* ``initialize_code()`` because PH4
         resets them when initialized. ``Gravity`` adds the particles, commits
-        them, enables collision detection and creates the local copy used for
-        collision handling.
+        them, enables collision detection and creates the local copy and the
+        two channels used by the driver. PH4 is then set to the absolute epoch
+        time with ``code.set_time(self.time_simulation)``, ``escaped`` is
+        created on the local particles if missing, and the initial particle
+        set is released (``self._initial_particles = None``).
         """
         # --- Creating code
         if mode_nbody == 'gpu':
@@ -344,32 +377,31 @@ class Ph4Gravity:
         nbody_code.parameters.force_sync = True
         nbody_code.parameters.timestep_parameter=0.01
 
-        self.stars_code = Gravity(gravity_code = nbody_code, bodies = self.particles, t_start=self.time_simulation, path = self.path)
+        self.stars_code = Gravity(gravity_code=nbody_code, bodies=self.particles,
+                                  t_start=0 | units.yr, path=self.path)
+        self.stars_code.code.set_time(self.time_simulation)
+        if not hasattr(self.stars_code.nbody_particles, 'escaped'):
+            self.stars_code.nbody_particles.escaped = False
+        self._initial_particles = None
         self.n_workers_nbody = n_workers_nbody
     
     def print_parameters_nbody(self):
-        """Append the PH4 parameter list to ``Initial_parameters.txt``.
-
-        Notes
-        -----
-        Iterates over ``self.stars_code.parameters.__dir__()``; parameters that
-        can be read are written as ``name: value``, others only as ``name``.
-        The file is appended, not rewritten, and this method is called at the
-        start of every ``evolve_model`` run, so repeated calls (including
-        after restarts) duplicate the dump. No timestamp is recorded. Some
-        unconverted parameter values can trigger AMUSE overflow warnings.
-        """
-        self.parameters_codes.write(''+"\n");self.parameters_codes.flush()
-        self.parameters_codes.write(f'----------  Parameters {self.stars_code.model_name}  ----------'+"\n");self.parameters_codes.flush()
-        self.parameters_codes.write(''+"\n");self.parameters_codes.flush()
-        for i in self.stars_code.parameters.__dir__():
+        """Append a timestamped PH4 parameter dump to Initial_parameters.txt."""
+        stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+        self.parameters_codes.write(
+            f'----------  Parameters {self.stars_code.model_name} at {stamp}  ----------\n')
+        for name in sorted(self.stars_code.parameters.__dir__()):
+            if name.startswith('_'):
+                continue
             try:
-                self.parameters_codes.write(i + ': '+ str(self.stars_code.parameters.get_parameter(i).value) + "\n");self.parameters_codes.flush()
-            except:
-                self.parameters_codes.write(i + "\n");self.parameters_codes.flush()
-        self.parameters_codes.write('----------  +++++++++++++  ----------'+"\n");self.parameters_codes.flush()
+                value = self.stars_code.parameters.get_parameter(name).value
+            except Exception:
+                self.parameters_codes.write(name + '\n')
+            else:
+                self.parameters_codes.write(f'{name}: {value}\n')
+        self.parameters_codes.write('----------  +++++++++++++  ----------\n')
+        self.parameters_codes.flush()
         print('#  Parameters of nbody code written', flush = True)
-        return
         
     def print_stats(self):
         """Print a summary of the initialized system to stdout.
@@ -411,29 +443,29 @@ class Ph4Gravity:
         return
     
     def restart_codes(self, t_now):
-        """Write a checkpoint and re-create the PH4 wrapper and channels.
+        """Re-create the PH4 wrapper from the current working particles.
 
         Parameters
         ----------
         t_now : Quantity
-            Absolute epoch time [yr] stored as the timestamp of
-            ``restart_stars``.
+            Absolute simulation time [yr] printed after the restart. The new
+            PH4 instance is set to ``self.time_simulation`` inside
+            ``initialize_code``.
 
         Notes
         -----
-        Intended to work around memory growth during long runs. Writes
-        ``<path>restart_stars`` (not read automatically by ``setup``), stops
-        the ``Gravity``/PH4 code, rebuilds it with ``initialize_code`` (new
-        PH4 ``model_time = 0``), and recreates the three channels. It does not
-        update ``self.time_simulation`` (the caller in ``evolve_model``
-        already tracks the absolute time) and does not call
-        ``copy_all_attributes()`` on the recreated gravity-to-stars channel.
-        The previous ``Gravity`` CSV handles are left for garbage collection;
-        the new instance reopens them in append mode without duplicating
-        headers.
+        Intended to work around memory growth during long runs. Copies the
+        code particles to the local working set through
+        ``channel_code_to_local``, stops the ``Gravity``/PH4 code, and rebuilds
+        it with ``initialize_code`` (which restores the absolute time and
+        creates the two channels inside the new ``Gravity``). No checkpoint
+        file is written; ``setup(restart=True)`` resumes from the last
+        ``stars_<N>`` snapshot. The previous ``Gravity`` CSV handles are left
+        for garbage collection; the new instance reopens them in append mode
+        without duplicating headers.
         """
-        write_set_to_file(self.particles, self.path + 'restart_stars', format='hdf5', timestamp=t_now,
-                          compression=True, compression_opts=7, close_file=True, overwrite_file = True)
+        # Keep the driver set in sync with the code before stopping it.
+        self.stars_code.channel_code_to_local.copy()
 
         ### Stopping the codes
         print('(Rs) Stopping code...', flush = True)
@@ -445,24 +477,16 @@ class Ph4Gravity:
         ### Initializing code
         print('(Rs) Initializing codes and adding particles, channels...', flush = True)
         self.initialize_code(mode_nbody = mode_nbody, n_workers_nbody = n_workers_nbody)
-        
-        # add particles and create channels
-        self.channel_from_proto_stars_to_gravity=self.particles.new_channel_to(self.stars_code.particles)
-        self.channel_from_proto_stars_to_local = self.particles.new_channel_to(self.stars_code.local_bodies)
-        self.channel_from_gravity_to_proto_stars=self.stars_code.particles.new_channel_to(self.particles)
 
         print('(Rs) System reinitialized. Time simulation: ', t_now.in_(units.yr), flush = True)
         print('', flush = True)
         return
         
-    def check_escaping(self, t_start, conserve_escaped = True):
+    def check_escaping(self, conserve_escaped = True):
         """Flag or delete stars that satisfy the escape criteria.
 
         Parameters
         ----------
-        t_start : Quantity
-            Absolute epoch offset [yr] added to ``stars_code.model_time``
-            when writing ``escaping_info.csv``.
         conserve_escaped : bool, optional
             If True (default), escaped particles stay in the code and are
             marked with ``escaped = True``. If False, they are removed from
@@ -500,10 +524,12 @@ class Ph4Gravity:
         not guarded; there is no special treatment when the nearest neighbour
         belongs to a binary (no retry with the next neighbour); escaped flags
         are never cleared (no re-entry); deleting particles removes their
-        mass, momentum and potential without bookkeeping; the CSV columns
-        ``Epot`` and ``Ek`` log ``i.potential()`` (unsoftened) and
-        ``i.specific_kinetic_energy()`` (origin frame), not the selection
-        quantities.
+        mass, momentum and potential without bookkeeping.
+
+        The escaping CSV logs ``Epot_code_specific`` (the same PH4 softened
+        specific potential used in the selection) and ``Ek_core_specific``
+        (``0.5 * |v - v_core|**2``), with absolute ``model_time`` in
+        ``time_sim_yr``.
         """
         escaped=False
         mask_ligated = self.particles.escaped == False
@@ -562,8 +588,10 @@ class Ph4Gravity:
                 if factor <= 0.01:
                     count_escaped += 1
                     i.escaped = True
+                    epot_i = self.particles.potential_in_code[self.particles.key == i.key][0]
+                    ek_core_i = 0.5 * ((i.velocity - cm_velocity).lengths() ** 2)
                     self.escaping_info.write(','.join(map(str, [self.last_snap,
-                                                                (t_start + self.stars_code.model_time).value_in(units.yr),
+                                                                (self.stars_code.model_time).value_in(units.yr),
                                                                 self.out_of_box_distance.value_in(units.pc),
                                                                 i.index,
                                                                 i.mass.value_in(units.MSun),
@@ -574,8 +602,8 @@ class Ph4Gravity:
                                                                 i.vy.value_in(units.m*units.s**-1),
                                                                 i.vz.value_in(units.m*units.s**-1),
                                                                 i.radius.value_in(units.RSun),
-                                                                i.potential().value_in(units.m**2*units.s**-2),
-                                                                i.specific_kinetic_energy().value_in(units.m**2*units.s**-2)]))+ '\n')
+                                                                epot_i.value_in(units.m**2*units.s**-2),
+                                                                ek_core_i.value_in(units.m**2*units.s**-2)]))+ '\n')
 
             if count_escaped == 0:
                 escaped = False
@@ -598,20 +626,19 @@ class Ph4Gravity:
             print('(Esc) Escaping distance:', self.out_of_box_distance.in_(units.pc), flush=True)
             return escaped
 
-    def write_snap_info(self, t_start = 0 | units.yr, initialize = False):
+    def write_snap_info(self, initialize = False):
         """Write the header or one row of ``sim_data/snapshot_info.csv``.
 
         Parameters
         ----------
-        t_start : Quantity, optional
-            Absolute epoch offset [yr] added to the code's ``model_time``.
         initialize : bool, optional
             If True, write only the header when the file is empty.
 
         Notes
         -----
         Columns: ``N_Snap,Time_nbody_yr,min_stars_tstep_yr,
-        max_stars_tstep_yr,block_tsteps,sync_time_s,total_steps``.
+        max_stars_tstep_yr,block_tsteps,sync_time_s,total_steps``. The time is
+        the absolute ``stars_code.model_time`` in ``yr``.
         """
         if initialize:
             if self.snapshot_info.tell() == 0:
@@ -620,7 +647,7 @@ class Ph4Gravity:
             return
 
         self.snapshot_info.write(','.join(map(str, [self.last_snap,
-                                                    (self.stars_code.model_time + t_start).value_in(units.yr),
+                                                    (self.stars_code.model_time).value_in(units.yr),
                                                     self.stars_code.particles.timestep.min().value_in(units.yr),
                                                     self.stars_code.particles.timestep.max().value_in(units.yr),
                                                     self.stars_code.parameters.block_steps,
@@ -636,10 +663,11 @@ class Ph4Gravity:
         Parameters
         ----------
         t_end : Quantity, optional
-            Absolute end time [yr]; compared with ``t_start + t_now``.
+            Absolute end time; converted with ``converter.to_si`` and expressed
+            in ``yr``.
         dt_output : Quantity, optional
-            Evolution chunk per loop; converted with ``converter.to_si`` and
-            then expressed in ``yr``.
+            Evolution chunk per loop; the last target is clamped to ``t_end``.
+            Converted with ``converter.to_si`` and expressed in ``yr``.
         dt_snapshot : Quantity, optional
             Snapshot cadence; converted the same way.
         compression_level : int, optional
@@ -653,30 +681,29 @@ class Ph4Gravity:
 
         Notes
         -----
-        Prints the run configuration and PH4 parameter dump, converts the time
-        steps, and computes
+        Prints the run configuration and PH4 parameter dump, converts all
+        time inputs to ``yr``, and computes
         ``t_cross = sqrt((2 * r_scale)**3 / (G * total_mass))`` and
         ``t_relax = 0.1 * n_stars * t_cross / log(n_stars)``. The escape
-        check is only executed when ``t_start + t_now >= 25 * t_relax``, to
-        avoid flagging stars during core collapse (which typically occurs
-        around 20-25 relaxation times). If the run starts after that time,
-        the last out-of-box distance is recovered from
+        check is only executed when the absolute model time is at least
+        ``25 * t_relax``, to avoid flagging stars during core collapse (which
+        typically occurs around 20-25 relaxation times). If the run starts
+        after that time, the last out-of-box distance is recovered from
         ``escaping_info.csv``.
 
-        Each loop iteration: restarts codes if ``iterations >= max_iter``;
-        stops if a ``STOP`` file exists in the current working directory;
-        advances ``Gravity.evolve_model(t_now + dt_output)`` and copies the
-        gravity-to-stars channel; calls ``synchronize_model`` if available;
-        runs ``check_escaping`` when the relaxation gate is satisfied; writes
+        The loop runs while ``model_time + snapshot_tol < t_end`` (with
+        ``snapshot_tol = min(0.5 yr, 1e-6 * dt_snapshot)`` to absorb
+        floating-point rounding). Each iteration: restarts codes if
+        ``iterations >= max_iter``; stops if a ``STOP`` file exists in the
+        current working directory; evolves to
+        ``min(model_time + dt_output, t_end)``; calls ``synchronize_model`` if
+        available and copies code particles to the local working set through
+        ``channel_code_to_local``; updates ``self.time_simulation``; runs
+        ``check_escaping`` when the relaxation gate is satisfied; writes
         ``stars_<last_snap>`` and a ``snapshot_info.csv`` row when
-        ``model_time >= t_evolve``; updates ``self.time_simulation`` and
-        prints energies, timings and the absolute time. At the end it stops
-        the code. A final snapshot is not forced on exit.
-
-        Known quirks: the snapshot test is an exact ``>=`` comparison, so the
-        first snapshot after a ``max_iter`` restart can be delayed by one
-        loop because of floating-point rounding; ``t_end`` is not converted
-        through ``converter.to_si`` and must be an absolute physical time.
+        ``model_time + snapshot_tol > t_evolve``; prints energies, timings and
+        the absolute time. At the end it stops the code. A final snapshot is
+        not forced on exit.
         """
 
         # #-# Print some important info before began the simulation
@@ -700,10 +727,10 @@ class Ph4Gravity:
         #--- Time parameters
         dt_output = self.converter.to_si(dt_output).in_(units.yr)
         dt_snapshot = self.converter.to_si(dt_snapshot).in_(units.yr)
+        t_end = self.converter.to_si(t_end).in_(units.yr)
         initial_time = time.time() # used for checking time after each loop
-        t_now = 0 | units.yr # time during simulation
-        t_start = self.time_simulation # actual simulation time (usefully if system is restarted)
-        t_evolve = dt_snapshot # Time for the next snapshot
+        t_evolve = self.time_simulation + dt_snapshot  # next snapshot (absolute)
+        snapshot_tol = min(0.5 | units.yr, 1e-6 * dt_snapshot)
 
         #--- Some other parameters
         iterations=0 # Variable for checking restart, by comparing with max_iter.
@@ -717,14 +744,13 @@ class Ph4Gravity:
 
         # Before the escape-check epoch, arm the first check; after it, start
         # checking immediately and recover the last out-of-box distance.
-        if t_start <= t_relax*t_rel_factor:
+        if self.time_simulation <= t_relax*t_rel_factor:
             first_check_escapers = True
             print(f'|-| Initial relaxation timescale: {t_relax.value_in(units.yr):.2f} yr. Checking escapers after '
                   f'{(t_relax*t_rel_factor).value_in(units.yr):.2f} yr', flush=True)
         
         # If simulation time is bigger than t_relax, use last out of box distance
         else:
-            t_relax = 0.0 | units.yr
             first_check_escapers = False  # Useful for checking firs escape
             df = read_csv(self.path + 'sim_data/escaping_info.csv')
             try:
@@ -733,16 +759,13 @@ class Ph4Gravity:
                 self.out_of_box_distance = self.particles.virial_radius()*10
         
         # #-# Main loop and start of simulation
-        while t_start + t_now < t_end:
+        while self.stars_code.model_time + snapshot_tol < t_end:
             actions = 'Actions during loop:'
 
             # ---- Check if iterations reach max iterations.
             if iterations >= max_iter:
                 actions += ' codes rest |'
-                t_evolve -= self.stars_code.model_time
                 self.restart_codes(t_now = self.time_simulation)
-                t_now = 0 | units.yr # time during simulation
-                t_start = self.time_simulation  # actual simulation time
                 iterations = 0
             t_loop = time.time() # Time for a whole loop
             
@@ -752,16 +775,17 @@ class Ph4Gravity:
             
             # ---- evolve the model to dt_output----------------------------
             t_integration = time.time()
-            self.stars_code.evolve_model(t_now + dt_output)
-            self.channel_from_gravity_to_proto_stars.copy()
+            target = min(self.stars_code.model_time + dt_output, t_end)
+            self.stars_code.evolve_model(target)
             if hasattr(self.stars_code.code,"synchronize_model"):
                 self.stars_code.code.synchronize_model()
-            t_now=self.stars_code.model_time
+            self.stars_code.channel_code_to_local.copy()
+            self.time_simulation=self.stars_code.model_time
             t_integration = time.time() - t_integration
             
             # ---- Check escaping stars
             t_check_esc = 0
-            if t_start + t_now >= t_relax * t_rel_factor:
+            if self.time_simulation >= t_relax * t_rel_factor:
                 # If first escape, let escape just a few stars
                 if first_check_escapers:
                     first_check_escapers = False
@@ -769,14 +793,13 @@ class Ph4Gravity:
                     print(f'#-# First out of box distance: {self.out_of_box_distance.in_(units.pc)}')
 
                 t_check_esc = time.time()
-                if self.check_escaping(t_start=t_start, conserve_escaped=conserve_escaped): actions += ' stars esc |'
+                if self.check_escaping(conserve_escaped=conserve_escaped): actions += ' stars esc |'
                 t_check_esc = time.time() - t_check_esc
 
             # ---- Write snapshot
-            # NOTE: exact comparison; after a restart a boundary value can be
-            # missed because of floating-point rounding (one loop late).
+            
             t_write = 0
-            if self.stars_code.model_time >= t_evolve:
+            if self.time_simulation + snapshot_tol > t_evolve:
                 # Begin to measure writing time
                 t_write = time.time()
 
@@ -785,13 +808,12 @@ class Ph4Gravity:
 
                 # Print some statistics
                 self.last_snap += 1
-                self.channel_from_gravity_to_proto_stars.copy()
-                self.write_snap_info(t_start = t_start)
+                self.stars_code.channel_code_to_local.copy()
+                self.write_snap_info()
 
                 # Write files
-                self.stars_code.nbody_particles.synchronize_to(self.particles)
                 write_set_to_file(self.particles, self.path + 'stars_' + str(self.last_snap), format='hdf5',
-                                  timestamp=self.stars_code.model_time + t_start,
+                                  timestamp=self.stars_code.model_time ,
                                   compression=True, compression_opts=compression_level, close_file=True,
                                   overwrite_file=True)
 
@@ -800,8 +822,6 @@ class Ph4Gravity:
                 actions += ' writing snap |'
             
             # ---- Print runtime information after every loop iteration
-
-            self.time_simulation = t_now+t_start
             ep_stars = self.stars_code.potential_energy
             ek_s=self.stars_code.kinetic_energy
 
@@ -814,7 +834,7 @@ class Ph4Gravity:
             print("Times loop | " + " | ".join([f"Integrating: {truncate(t_integration)} sec", f"Writing: {truncate(t_write)} sec",
                                                 f"Check esc: {truncate(t_check_esc)} sec", f"Total: {truncate(t_loop)} sec"]), flush = True)
             
-            print("Time Code  | " + " | ".join([f"{(self.stars_code.model_time+t_start).in_(units.yr)}"]), flush = True)
+            print("Time Code  | " + " | ".join([f"{self.stars_code.model_time.in_(units.yr)}"]), flush = True)
             print('', flush = True)
             print('Time passed: ' + time.strftime('%H:%M:%S', time.gmtime(time.time() - initial_time)), flush=True)
             print('--------------------- Step  finished ---------------------', flush = True)
