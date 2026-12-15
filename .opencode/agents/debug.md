@@ -1,6 +1,7 @@
 ---
 description: Verifies that code compiles, imports and runs short smoke tests. Read-only on files and git state; reports failures with fixes but never applies them
 mode: subagent
+model: opencode/deepseek-v4.1-flash-free
 permissions:
   - action: edit
     resource: "*"

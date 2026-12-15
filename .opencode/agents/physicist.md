@@ -1,6 +1,7 @@
 ---
 description: Audits physics, units and numerics in simulation code. Reports findings with line references and severity, proposes patches but never applies them
 mode: subagent
+model: opencode/deepseek-v4.1-flash-free
 permissions:
   - action: edit
     resource: "*"
