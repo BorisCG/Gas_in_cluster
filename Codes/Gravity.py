@@ -1,4 +1,44 @@
-# Gravity class
+"""Adapter around an AMUSE N-body code with sticky-sphere collisions.
+
+``Gravity`` wraps an already initialized AMUSE gravity code (``ph4`` or
+``petar``) and adds collision detection and merging on top of its integrator.
+The code's own particle set (``particles``) is the state used for the
+integration; ``local_bodies`` (``nbody_particles``) is a local copy used as a
+writable staging area during a collision. Two AMUSE channels keep them
+synchronized: code to local after each evolution step, and local to code
+after a merge.
+
+Collisions use a sticky-sphere approximation: the pair is merged into the
+more massive particle (larger index if masses are equal), conserving total
+mass and linear momentum. The survivor takes the center-of-mass position and
+velocity, and its radius is rescaled assuming constant density. Collision
+events and the energy change of the local particle set are appended to
+``<path>sim_data/collision_info.csv`` and
+``<path>sim_data/collision_energy_loss.csv``.
+
+Units
+-----
+Particle attributes are AMUSE quantities; the converter given to the wrapped
+code defines the mapping to SI. ``t_start`` is an epoch offset [yr] used only
+in log messages and CSV timestamps. ``evolve_model`` takes ``t_end`` in the
+code's own time coordinate, without ``t_start``.
+
+Notes
+-----
+- ``path`` must end with ``/`` and ``<path>sim_data/`` must already exist;
+  the driver classes create it before instantiating ``Gravity``.
+- ``bodies`` must carry an ``index`` attribute, used by ``solve_collision``
+  to identify particles; without it a collision raises ``AttributeError``.
+- Local imports require the working directory to be ``Codes/`` for
+  ``Ph4_Gravity.py`` and ``Petar_Gravity.py``; ``NewTiger.py`` imports the
+  module as ``Codes.Gravity``.
+- ``kinetic_energy`` and ``potential_energy`` are snapshots taken in
+  ``__init__``, not live properties.
+- The linear-momentum assertion in ``solve_collision`` compares a value with
+  itself and therefore cannot fail.
+- If the wrapped code does not advance its ``model_time``, ``evolve_model``
+  aborts after three such steps and can return before ``t_end``.
+"""
 
 ###--- Libraries to be used ---###
 
@@ -9,14 +49,83 @@ from amuse.datamodel import Particles,particles
 
 import numpy as np
 
-# Trunkate function
+
 def truncate(num, decimals=4):
+    """Truncate a float toward zero to the given number of decimals.
+
+    Parameters
+    ----------
+    num : float
+        Value to truncate; used here for elapsed times [s].
+    decimals : int, optional
+        Number of decimal places kept. Defaults to 4.
+
+    Returns
+    -------
+    float
+        Truncated value. Unlike ``round``, this never rounds up.
+    """
     factor = 10 ** decimals
     return int(num * factor) / factor
 
-##-+-+- The gravity class (better suited to use with bridge) -+-+-##
+# FROZEN: imported by Codes/Ph4_Gravity.py, Codes/Petar_Gravity.py,
+# Codes/Bridge/NewTiger.py - do not rename or remove
 class Gravity:
+    """Adapter around an AMUSE N-body code with sticky-sphere collisions.
+
+    The wrapped code performs the integration and owns the authoritative
+    particle set (``particles``). ``nbody_particles`` is a local, writable
+    copy synchronized through two AMUSE channels: code to local after each
+    evolution step and local to code after a collision merge.
+
+    Attributes
+    ----------
+    code : AMUSE code
+        The wrapped gravity code.
+    local_bodies : Particles
+        Local copy of the code particles, exposed as ``nbody_particles``.
+    path : str
+        Output directory prefix, ending with ``/``.
+    t_start : Quantity
+        Epoch offset [yr] used in log messages and CSV timestamps.
+    """
+
     def __init__(self, gravity_code, bodies, t_start=0.|units.yr, path = ''):
+        """Initialize the wrapped code, channels and collision logs.
+
+        Parameters
+        ----------
+        gravity_code : AMUSE code
+            Initialized N-body code (e.g. ``ph4``) providing ``particles``,
+            ``model_time``, ``model_name``, ``parameters``,
+            ``kinetic_energy``, ``potential_energy``,
+            ``stopping_conditions.collision_detection`` and ``stop``.
+            ``get_gravity_at_point`` and ``get_potential_at_point`` are
+            optional and only bound when available.
+        bodies : Particles
+            Stellar particles to add to the code. Must provide ``position``,
+            ``velocity``, ``mass``, ``radius`` and ``index`` as AMUSE
+            quantities.
+        t_start : Quantity, optional
+            Epoch offset added to ``model_time`` in prints and CSV files,
+            not used for integration. Defaults to ``0. | units.yr``.
+        path : str, optional
+            Prefix for the output files. Must end with ``/`` and point to a
+            directory that already contains ``sim_data/``.
+
+        Raises
+        ------
+        FileNotFoundError
+            If ``<path>sim_data/`` does not exist when the logs are opened.
+
+        Notes
+        -----
+        Adds ``bodies`` to the code and commits them, binds the optional
+        gravity-field methods, stores scalar snapshots of the code energies,
+        enables ``collision_detection``, builds ``local_bodies`` and the two
+        channels, and opens the collision CSV files in append mode. Headers
+        are written only when a file is empty.
+        """
         # --- Some configurations
         self.path = path        # Path for writing info files
         self.t_start=t_start    # Actual time of the simulation
@@ -25,6 +134,7 @@ class Gravity:
         self.code.particles.add_particles(bodies)
         self.code.commit_particles()
         
+        # Optional gravity-field interface: not all codes expose it.
         try:
             self.get_gravity_at_point = self.code.get_gravity_at_point
         except Exception as e:
@@ -35,6 +145,7 @@ class Gravity:
         except Exception as e:
             print(f'#  Unexpected error: {type(e).__name__} - {e}. Not "get_potential_at_point" in gravity code')
 
+        # Scalar snapshots taken at construction, not live properties.
         self.kinetic_energy=self.code.kinetic_energy
         self.potential_energy=self.code.potential_energy
 
@@ -43,6 +154,8 @@ class Gravity:
         self.sc_col.enable()
 
         # --- Local set of nbody particles
+        # Channels match particles by key, so they survive particle removal
+        # during a collision.
         self.local_bodies=Particles(0)
         self.local_bodies.add_particles(bodies)
         self.chan_to_code = self.local_bodies.new_channel_to(self.code.particles)
@@ -51,7 +164,8 @@ class Gravity:
         # --- Files for writing collisions info
         self.collision_info = open(self.path+"sim_data/collision_info.csv","a")
         self.collision_energy_loss = open(self.path+"sim_data/collision_energy_loss.csv","a")
-        
+
+        # Append mode: write headers only when the files are empty.
         if self.collision_info.tell() == 0:
             self.collision_info.write('Sim_time_yr,mass_MSun,x_pc,y_pc,z_pc,vx_km_s,vy_km_s,vz_km_s,rad_RSun,index,status'+ '\n')
             self.collision_info.flush()
@@ -62,37 +176,73 @@ class Gravity:
 
     @property
     def model_time(self):
+        """Current model time of the wrapped code (AMUSE quantity)."""
         return self.code.model_time
     @property
     def model_name(self):
+        """Name of the wrapped code (e.g. ``'ph4'``)."""
         return self.code.model_name
     @property
     def parameters(self):
+        """Parameter object of the wrapped code."""
         return self.code.parameters
     @property
     def recommit_particles(self):
+        """Bound ``recommit_particles`` method of the wrapped code.
+
+        Exposed through a property, so it is called as
+        ``gravity.recommit_particles()``. On ``ph4`` it is only valid from
+        the ``UPDATE`` state and is not needed after a channel copy.
+        """
         return self.code.recommit_particles
     @property
     def recompute_timesteps(self):
+        """Bound ``recompute_timesteps`` method of the wrapped code."""
         return self.code.recompute_timesteps    
     @property
     def stop(self):
+        """Bound ``stop`` method of the wrapped code."""
         return self.code.stop
     @property
     def particles(self):
+        """Particle set owned by the wrapped code."""
         return self.code.particles
     @property
     def nbody_particles(self):
+        """Local copy of the code particles used during collisions."""
         return self.local_bodies
     @property
     def smoothing_eps2(self):
+        """Squared softening length ``epsilon_squared`` of the code."""
         return self.code.parameters.epsilon_squared
 
-    # evolve_model: time -> None
-    # Given a time t > initial_time, the function evolves the system until the time t
     def evolve_model(self, t_end):
+        """Evolve the wrapped code to ``t_end`` and resolve collisions.
+
+        Parameters
+        ----------
+        t_end : Quantity
+            Target time in the code's own time coordinate (not shifted by
+            ``t_start``), e.g. ``0.5 | units.Myr``.
+
+        Returns
+        -------
+        None
+            The local particle set is updated in place.
+
+        Notes
+        -----
+        The code is advanced until its ``model_time`` reaches or exceeds
+        ``t_end``. When the collision stopping condition is set after a
+        step, the code particles are copied to ``local_bodies`` and
+        ``solve_collision`` merges the pair. A counter is incremented each
+        time the code does not advance; once it reaches 3 the loop is
+        aborted with a diagnostic and the method can return with
+        ``model_time`` slightly before ``t_end``.
+        """
         t=time.time()
         print(f'#-# Starting {self.code.model_name} integration...',flush=True)
+        # Abort if the code stops advancing, to avoid an infinite loop.
         count = 0
         while self.code.model_time < t_end:
             if count >= 3:
@@ -103,6 +253,8 @@ class Gravity:
             time_old = self.code.model_time
             self.code.evolve_model(t_end)
             if self.sc_col.is_set():
+                # Refresh the local copy before merging; solve_collision pushes
+                # the merged state back to the code through chan_to_code.
                 self.chan_to_part.copy()
                 self.solve_collision()
                 #self.code.recommit_particles
@@ -117,6 +269,45 @@ class Gravity:
         return
 
     def solve_collision(self):
+        """Merge all pairs reported by the collision stopping condition.
+
+        Reads the pairs from ``collision_detection.particles(0)`` and
+        ``particles(1)``. For each pair the more massive particle is kept
+        (the larger index if masses are equal); its mass becomes the sum of
+        both masses, its position and velocity become the center of mass and
+        center-of-mass velocity of the pair, and its radius is rescaled as
+        ``r_0 * (m_total / m_0)**(1/3)`` assuming constant density, where
+        ``[0]`` is the first particle of the stopping-condition pair. The
+        other particle is removed from the code and from ``local_bodies``.
+
+        Returns
+        -------
+        None
+            Modifies ``local_bodies`` and the code's particle set in place.
+
+        Raises
+        ------
+        AttributeError
+            If the particles lack the ``index`` attribute used to pick the
+            survivor.
+
+        Notes
+        -----
+        - The surviving and deleted particles are appended to
+          ``collision_info.csv`` before the merge.
+        - The kinetic and potential energy of ``local_bodies`` before and
+          after the merge are appended to ``collision_energy_loss.csv``.
+        - Mass conservation is checked with a relative tolerance of 1e-3.
+        - The linear-momentum assertion compares ``new_linear_momentum``
+          with itself, so it cannot fail; conservation relies on the merge
+          formula, not on this check.
+        - The radius scaling uses particle ``[0]`` of the pair, whose order
+          comes from the stopping condition, so the reference radius is not
+          necessarily that of the surviving particle.
+        - The last flush writes ``collision_info`` instead of
+          ``collision_energy_loss``; data are not lost only because the
+          files are flushed/closed at process exit.
+        """
         #-- Check mass conservation
         initial_mass = self.particles.total_mass()
         for i in range(len(self.sc_col.particles(0))):
@@ -136,6 +327,7 @@ class Gravity:
                   ' | Masses: ',particles_in_encounter.mass.in_(units.MSun), flush = True) # Print the time of encounter and masses of the stars
             
             # Second, we differentiate the index of the most massive star (if they have different masses), and save the info
+            # Keep the most massive particle; ties go to the larger index.
             if max(particles_in_encounter.mass)>min(particles_in_encounter.mass):
                 id_mmo = bodies_in_encounter[bodies_in_encounter.mass==bodies_in_encounter.mass.max()].index
                 id_to_rm = bodies_in_encounter[bodies_in_encounter.mass==bodies_in_encounter.mass.min()].index
@@ -175,7 +367,8 @@ class Gravity:
                                                          'deleted'])) + '\n');self.collision_info.flush()
             
             # Third, we update the properties of the particle: conservation of mass, lineal momentum
-
+            # Survivor gets summed mass, center-of-mass position and velocity,
+            # and a constant-density radius scaling from particle [0].
             new_mass = bodies_in_encounter.total_mass()
             new_pos = bodies_in_encounter.center_of_mass()
             new_vel = bodies_in_encounter.center_of_mass_velocity()
@@ -190,12 +383,16 @@ class Gravity:
             new_linear_momentum = self.local_bodies[self.local_bodies.index == id_mmo].total_momentum().lengths()
 
             #-- Check linear momentum conservation
+            # NOTE: new_linear_momentum is compared with itself, so this
+            # assertion always passes and does not verify conservation.
             assert abs(new_linear_momentum - new_linear_momentum)/min(new_linear_momentum, new_linear_momentum) < 0.001, \
                 f'#-# (coll. error) linear momentum not conserved {lineal_momentum} (before), {new_linear_momentum} (after)!'
             
             # Finally, delete the absorbed particle
             self.code.particles.remove_particles(part_to_del.get_intersecting_subset_in(self.code.particles))
             self.local_bodies.remove_particle(part_to_del.get_intersecting_subset_in(self.local_bodies))
+            # Push the merged local state to the code. PH4 is left in state
+            # CHANGED; the next evolve_model call synchronizes it automatically.
             self.chan_to_code.copy()
 
             # -- Check mass conservation
@@ -211,6 +408,6 @@ class Gravity:
                                                                 100*(ek_ini - ek_f)/ek_ini,
                                                                 ep_ini.value_in(units.J),
                                                                 ep_f.value_in(units.J),
-                                                                100*(ep_ini - ep_f)/ep_ini])) + '\n');self.collision_info.flush()
+                                                                100*(ep_ini - ep_f)/ep_ini])) + '\n');self.collision_info.flush()  # NOTE: flushes collision_info, not collision_energy_loss.
         
         return
