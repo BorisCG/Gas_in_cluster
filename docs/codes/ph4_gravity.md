@@ -13,6 +13,31 @@ pandas. Local imports require the working directory `Codes/` (or `Codes/` on
 `sys.path`). `sys.path.append('/home/bcuevas/')` is a legacy cluster path and
 is harmless when absent.
 
+## Particle sets and channels
+
+There are two particle sets after setup:
+
+- `self.stars_code.particles` (exposed as `Ph4Gravity.code_particles`): the
+  particle set owned by PH4. It does not keep user attributes such as `index`
+  or `escaped`.
+- `self.stars_code.nbody_particles` = `local_bodies` (exposed as
+  `Ph4Gravity.particles`): the local copy managed by `Gravity`. It carries
+  `radius`, `index`, `escaped` and the PH4-derived attributes copied by
+  `copy_all_attributes()` (`potential_in_code`, `timestep`).
+
+Before `Gravity` exists, `Ph4Gravity.particles` returns `_initial_particles`
+(created by `initialize_plummer_model` or read from a snapshot). After
+`initialize_code` sets `self._initial_particles = None`, the initial set is
+released and only the two sets above remain. `Gravity` owns the only two
+channels: `channel_code_to_local` (code -> `local_bodies`) and
+`channel_local_to_code` (`local_bodies` -> code). `Ph4Gravity` no longer
+creates its own three channels.
+
+`escaped` is a user attribute on the local particles; because PH4 has no
+`escaped` attribute, code->local channel copies preserve the flag. If an old
+snapshot lacks it, `initialize_code` creates `escaped = False` on the local
+particles.
+
 ## Initial conditions and cutoffs
 
 `initialize_plummer_model` calls:
@@ -30,19 +55,19 @@ In AMUSE (`amuse/ic/plummer.py`), `mass_cutoff` is reduced to
 ~4.5 % of the infinite Plummer mass is discarded. Positions and velocities are
 sampled uniformly in enclosed mass up to `mass_cutoff`; `do_scale=True`
 rescales the truncated model to standard nbody virial units and
-`convert_nbody=self.converter` maps it to SI using
+`convert_nbody=self.converter` maps it to SI with
 `nbody_system.nbody_to_si(total_mass, r_scale)`.
 
-Additional particle attributes: `radius = r_stars` (default `1 RSun`),
-`index = 1..N`, `escaped = False`; the cluster is centred with
-`move_to_center()`. `stars_0` is written with timestamp `0 yr`. Masses are
-equal and sum to `total_mass`, so the old explicit
-`mass = total_mass / n_stars` assignment was redundant and removed.
+Additional attributes: `radius = r_stars` (default `1 RSun`), `index = 1..N`,
+`escaped = False`; the cluster is centred with `move_to_center()`. `stars_0`
+is written with timestamp `0 yr`. Masses are equal and sum to `total_mass`;
+the old explicit `mass = total_mass / n_stars` assignment was redundant and
+removed.
 
 ## Code setup and evolution
 
 `initialize_code` creates `ph4` (CPU or GPU) and calls `initialize_code()`
-*before* setting parameters (PH4 resets parameters assigned before
+before setting parameters (PH4 resets parameters assigned before
 initialization):
 
 - `epsilon_squared = (0.05 RSun)**2`
@@ -50,198 +75,187 @@ initialization):
 - `timestep_parameter = 0.01`
 
 It then constructs `Gravity(gravity_code=nbody_code, bodies=self.particles,
-t_start=self.time_simulation, path=self.path)`, which adds and commits the
-particles and enables collision detection.
+t_start=0 | units.yr, path=self.path)`, sets the absolute PH4 model time with
+`self.stars_code.code.set_time(self.time_simulation)`, ensures `escaped`
+exists on the local particles, releases `_initial_particles`, and stores
+`n_workers_nbody`.
 
-`setup` either reads the last `stars_<N>` snapshot (`restart=True`) or calls
-`initialize_plummer_model`, then calls `initialize_code`, creates three
-channels (`proto_stars -> gravity`, `proto_stars -> local_bodies`,
-`gravity -> proto_stars` with `copy_all_attributes()`), writes the
-`snapshot_info.csv` header, and prints `print_stats()`.
+`setup` either reads the highest-numbered `stars_<N>` snapshot
+(`restart=True`, numeric suffix; requires `radius` and `index`; epoch from the
+HDF5 timestamp) or calls `initialize_plummer_model`, then calls
+`initialize_code`, runs `stars_code.channel_code_to_local.copy_all_attributes()`,
+writes the `snapshot_info.csv` header if needed, and calls `print_stats()`.
+
+### Absolute time convention
+
+PH4 is always started at the absolute simulation time
+(`code.set_time(self.time_simulation)`). There is no separate epoch offset:
+`stars_code.model_time` is absolute and is used directly in:
+
+- the loop condition `model_time + snapshot_tol < t_end`;
+- `evolve_model`, targeting `min(model_time + dt_output, t_end)`;
+- `check_escaping` CSV `time_sim_yr`;
+- `write_snap_info` (`Time_nbody_yr`);
+- HDF5 snapshot timestamps.
+
+Both `dt_output`, `dt_snapshot` and `t_end` are passed through
+`converter.to_si(...).in_(units.yr)`, so physical time inputs (e.g.
+`9000 | units.yr`) and nbody-time inputs both work. `snapshot_tol =
+min(0.5 | units.yr, 1e-6 * dt_snapshot)` absorbs floating-point rounding in
+both the loop condition and the snapshot test. After a `max_iter` restart,
+`initialize_code` sets the new PH4 instance to the same absolute
+`self.time_simulation`, so time continuity is preserved.
+
+`restart_codes(t_now)` copies code particles to the local set
+(`channel_code_to_local.copy()`), stops `Gravity`/PH4, and rebuilds it with
+`initialize_code` (new Gravity instance, channels recreated inside it,
+absolute time restored). It does not write a checkpoint file; `setup(
+restart=True)` resumes from the last `stars_<N>` snapshot. The old `Gravity`
+CSV handles are left for garbage collection and reopened in append mode by
+the new instance (headers are not duplicated).
+
+### Main loop
 
 `evolve_model(t_end, dt_output, dt_snapshot, compression_level=7,
-max_iter=200, conserve_escaped=True)` runs the main loop:
+max_iter=200, conserve_escaped=True)`:
 
-1. optional code restart when `iterations >= max_iter` (`restart_codes`);
-2. stop if a `STOP` file exists in the current working directory;
-3. `Gravity.evolve_model(t_now + dt_output)`, channel copy, and
-   `synchronize_model()` when available;
-4. `check_escaping` when `t_start + t_now >= 25 * t_relax`;
-5. snapshot `stars_<last_snap>` and `snapshot_info.csv` row when
-   `model_time >= t_evolve`;
-6. update `time_simulation`, print energies/timings, increment `iterations`.
-
-`t_relax` is computed from `t_cross = sqrt((2*r_scale)**3/(G*total_mass))` as
-`0.1 * n_stars * t_cross / log(n_stars)`. The factor 25 is deliberate: core
-collapse typically occurs around 20-25 relaxation times, so escape checks are
-delayed to avoid flagging stars during that phase.
-
-`main` and `new_option_parser` provide the CLI: `--path`, `--Restart`,
-`--ConserveEscaped`, `--mode_nbody`, `--n_workers`, `--iter_restart`,
-`--random_seed`, `--Mtot` [MSun], `--rscale` [pc], `--tend` [Myr],
-`--dt_output` / `--dt_snap` [nbody time], `--Nstars`, `--rstars` [RSun].
-Defaults differ between entry points: `main` has `restart=True`,
-`t_end=5e5 yr`, `r_stars=4.7 RSun`, `conserve_escaped=False`; `Ph4Gravity` has
-`restart=False`, `r_stars=1 RSun`; `evolve_model` has `t_end=1e4 yr`,
-`conserve_escaped=True`; the CLI defaults are `restart=0`,
-`conserve_escaped=0`, `t_end=1 Myr`, `r_stars=4.7 RSun`. `main` seeds the
-global NumPy RNG.
+1. prints configuration and the timestamped PH4 parameter dump;
+2. computes `t_cross = sqrt((2*r_scale)**3/(G*total_mass))` and
+   `t_relax = 0.1 * n_stars * t_cross / log(n_stars)`;
+3. if the epoch is at most `25 * t_relax`, arms `first_check_escapers`;
+   otherwise starts escape checks immediately and recovers the last
+   `out_of_box_distance` from `escaping_info.csv`;
+4. loops while `model_time + snapshot_tol < t_end`:
+   - restarts codes (`restart_codes`) when `iterations >= max_iter`;
+   - stops if a `STOP` file exists in the current working directory;
+   - evolves to `min(model_time + dt_output, t_end)`, calls
+     `synchronize_model()` when available, copies code->local through
+     `channel_code_to_local`, updates `self.time_simulation`;
+   - if `time_simulation >= 25 * t_relax`, sets the first `out_of_box_distance`
+     when needed and calls `check_escaping`;
+   - when `time_simulation + snapshot_tol > t_evolve`, increments `last_snap`,
+     copies code->local, writes a `snapshot_info.csv` row and HDF5 snapshot
+     `stars_<last_snap>`, and advances `t_evolve += dt_snapshot`;
+   - prints energies, timings and the absolute `Time Code`;
+5. stops the code after the loop. A final snapshot is not forced at `t_end`.
 
 ## Escape detection (`check_escaping`)
 
 The criterion follows the N-body6xx-like philosophy: a star is escaping if it
-has positive total energy, it is moving away from the cluster, and its
-gravitational influence on its nearest neighbour is negligible.
+has positive total energy, moves away from the cluster, and its gravitational
+influence on its nearest neighbour is negligible.
 
-1. Use only bounded stars (`escaped == False`); require more than 3 particles.
+1. Work on bounded stars (`escaped == False`); require more than 3 particles.
 2. Grow-only boundary:
-   `out_of_box_distance = max(10 * virial_radius(bounded), previous)`.
-3. Core frame: `core_cent, core_velocity = core_center_corevel(bounded, k=7)`.
+   `out_of_box_distance = max(10 * virial_radius(bounded), previous)`. This is
+   intentional: the cluster expands by relaxation, so a fixed initial-radius
+   boundary would check stars inside the core; an ejected star eventually
+   reaches 10 ``r_vir`` without significantly affecting its nearest neighbour.
+3. Core frame: `core_cent, cm_velocity = core_center_corevel(bounded, k=7)`.
    `core_center_vel` weights positions by the inverse cube of the k-th
    nearest-neighbour distance and velocities by mass times that weight. This
-   density weighting keeps distant stars from dragging the core centre (a
-   plain center of mass can leave the core when a star is ejected).
+   density weighting prevents distant stars from dragging the core centre
+   (a plain center of mass can leave the core when a star is ejected).
 4. Out-of-box candidates: `|position - core_cent| >= out_of_box_distance`.
-5. Unbound: `0.5 * |velocity - core_velocity|**2 > |potential_in_code|`.
-   `potential_in_code` is PH4's softened specific potential of the full star
-   system (negative).
-6. Outward: `(position - core_cent) . (velocity - core_velocity) > 0`.
-7. Nearest-neighbour test: for each candidate, find its nearest neighbour in
-   `self.particles`, build the pair, compute
-   `Epot = two_particles.potential_energy(stars_code.smoothing_eps2)` (PH4
-   softening) and the pair internal kinetic energy in the pair center-of-mass
-   frame. Mark escaped when `|Epot / Ekin| <= 0.01`, meaning the pair is
-   unbound enough that removing the candidate should not affect the
-   neighbour. This is especially relevant for an ejected binary.
-8. With `conserve_escaped=True` the star is only flagged (`escaped = True`);
-   with `False` it is removed from `self.particles`, `nbody_particles` and the
-   code particles.
-
-The binary-neighbour refinement (if the nearest neighbour is itself part of a
-binary, retry with the next nearest neighbour) is not implemented.
+5. Unbound: `0.5 * |velocity - cm_velocity|**2 > |potential_in_code|`.
+   `potential_in_code` is PH4's softened specific potential of the star system.
+6. Outward: `(position - core_cent) . (velocity - cm_velocity) > 0`.
+7. Nearest-neighbour test over `self.particles` (intentional: the search is
+   over the full local set, including escaped stars when conserved). For each
+   candidate, compute the pair potential with the PH4 softening
+   `stars_code.smoothing_eps2` and the pair internal kinetic energy in the
+   pair center-of-mass frame. Mark escaped when `|Epot / Ekin| <= 0.01`: the
+   star should not perturb its nearest neighbour (especially relevant for an
+   ejected binary). The binary-neighbour refinement (retry with the next
+   neighbour when the closest is in a binary) is not implemented; `Ekin == 0`
+   is not guarded.
+8. `conserve_escaped=True` only sets `escaped = True`; `False` removes the
+   particle from the local set and synchronizes the code particle set.
+   Escaped flags are never cleared (no re-entry treatment); deletion removes
+   mass, momentum and potential without bookkeeping.
 
 ## Output files
 
-All paths are under `<path>` (must end with `/`):
+All paths are under `<path>` (must end with `/`; append mode is intentional so
+restarted runs keep their history):
 
 | File | Content |
 | --- | --- |
-| `stars_0`, `stars_<N>` | HDF5 snapshots (`write_set_to_file`, gzip compression, HDF5 timestamp = `model_time + t_start`) |
-| `restart_stars` | HDF5 checkpoint written by `restart_codes` (not read by `setup`) |
+| `stars_0`, `stars_<N>` | HDF5 snapshots (`write_set_to_file`, compression, HDF5 timestamp = absolute `model_time`) |
 | `sim_data/snapshot_info.csv` | `N_Snap,Time_nbody_yr,min_stars_tstep_yr,max_stars_tstep_yr,block_tsteps,sync_time_s,total_steps` |
-| `sim_data/escaping_info.csv` | `N_snap,time_sim_yr,desc_pc,Index,mass_MSun,x_pc,y_pc,z_pc,vx [m/s],vy [m/s],vz [m/s],radius_RSun,Epot [m**2*s**-2],Ek [m**2*s**-2]` |
-| `sim_data/Initial_parameters.txt` | PH4 parameter dump (appended at each `evolve_model` call) |
+| `sim_data/escaping_info.csv` | `N_snap,time_sim_yr,desc_pc,Index,mass_MSun,x_pc,y_pc,z_pc,vx [m/s],vy [m/s],vz [m/s],radius_RSun,Epot_code_specific [m**2*s**-2],Ek_core_specific [m**2*s**-2]` |
+| `sim_data/Initial_parameters.txt` | timestamped PH4 parameter dump (appended at each `evolve_model` call) |
 | `sim_data/collision_info.csv`, `sim_data/collision_energy_loss.csv` | written by `Gravity` |
 
-`escaping_info.csv` logs `i.potential()` (AMUSE unsoftened Newtonian specific
-potential) and `i.specific_kinetic_energy()` (origin frame), not the
-`potential_in_code` / core-relative kinetic used in the selection. Headers
-are written only when a file is empty; append mode means a fresh run in an
-existing directory keeps old rows, and old `stars_<N>` files are not deleted.
-
-## Time convention and `restart_codes`
-
-The PH4 code always starts at `model_time = 0`. Absolute time is carried in
-`self.time_simulation` and added to `model_time` for prints and CSV/HDF5
-timestamps in this module and in `Gravity`. `Gravity.evolve_model(t_end)` uses
-the code's own time coordinate.
-
-`restart_codes(t_now)` writes `restart_stars` at timestamp `t_now`, stops the
-wrapped PH4 code, rebuilds it with `initialize_code` (new `model_time = 0`)
-and recreates the three channels. In `evolve_model`, it is called when
-`iterations >= max_iter`; the loop then resets `t_now = 0`, updates
-`t_start`, and adjusts `t_evolve`. Its `restart_stars` output is not consumed
-by `setup(restart=True)`, which instead reads the last `stars_<N>` snapshot.
-
-Verified behaviour (AMUSE 2023.4.1.dev0, PH4):
-
-- The `max_iter` restart path works: particles and total mass are preserved,
-  `restart_stars` and snapshots are written, `snapshot_info.csv` matches the
-  HDF5 timestamps, and `Gravity` CSV files reopen without duplicate headers.
-- The first snapshot after a restart can be delayed by one loop because
-  `self.stars_code.model_time >= t_evolve` is an exact comparison and
-  floating-point rounding makes the boundary value miss by a tiny amount.
-- Calling `restart_codes(t_now=...)` directly outside `evolve_model` does
-  not update `self.time_simulation`; subsequent `evolve_model` calls then
-  lose the absolute epoch offset. Inside `evolve_model` the caller already
-  tracks it, but setting `self.time_simulation = t_now` inside
-  `restart_codes` would make direct use consistent.
-- `print_parameters_nbody` produced a `RuntimeWarning: overflow encountered
-  in scalar multiply` from AMUSE's generic unit converter in the test; not
-  fatal.
-
-### Could PH4 start at the current absolute time?
-
-Runtime tests on PH4 show:
-
-- `parameters.begin_time` alone is not enough: with the default `sync_time=0`,
-  `commit_parameters` sets `jd->sync_time = 0 - begin_time`, cancelling the
-  offset and leaving `model_time` at 0. Setting both `begin_time` and
-  `sync_time` to the desired epoch before commit works.
-- Setting `parameters.begin_time` after `commit_particles` (state `RUN`) or
-  calling `code.set_time(t0)` works: `model_time` starts at `t0` and
-  `evolve_model(t_end)` expects an absolute target. `code.set_time(t0)` sets
-  `begin_time=0`, `sync_time=t0`.
-- `force_sync=True` makes `evolve_model` hit exact targets, but calling it
-  with a target earlier than the current time moves `model_time` backwards
-  (no guard).
-
-Making the code time absolute would require removing the `t_start` additions
-in this module (escaping CSV, `snapshot_info.csv`, HDF5 timestamps, `Time Code`
-print) and those in `Gravity` (collision logs and prints), and revisiting the
-relative-time loop/restart arithmetic. It is a coherent future simplification
-but not done here.
+`Epot_code_specific` logs the PH4 softened specific potential used in the
+selection (`potential_in_code`, indexed as a scalar), and
+`Ek_core_specific` logs `0.5 * |v - cm_velocity|**2` relative to the
+density-weighted core velocity. `time_sim_yr` is absolute. Old snapshots
+`stars_<N>` and CSV rows are not deleted on a fresh run in an existing
+directory.
 
 ## Runtime checks (AMUSE 2023.4.1.dev0, PH4)
 
 Verified with `debug` on 2026-12-15 using scratch output under `/tmp/opencode/`:
 
-- After removing the unused `snapshot.snapshot_reader` import from
-  `core_center_vel.py`, `import Ph4_Gravity` and `Ph4_Gravity.py --help` work
-  from `Codes/`.
-- `core_center_corevel` returns `VectorQuantity` shape (3,), center in `pc`
-  and velocity in `km/s`; the subtraction, `.lengths()`, per-particle `.dot`
-  and `check_escaping` all run without unit errors.
-- With a particle moved to `x = 1e5 pc`, `vx = 1e4 km/s`, `check_escaping`
-  flagged it, wrote an `escaping_info.csv` row, and
-  `two_particles.potential_energy(stars_code.smoothing_eps2)` worked.
-- `evolve_model` with `max_iter` restart completed a 15-star run
-  (`100 MSun`, `r_scale = 1 pc`); `restart_stars` existed, particles/mass
-  conserved, and timestamps in snapshots and `snapshot_info.csv` agreed.
-- `core_center_vel` itself was verified with quantity inputs and raw inputs;
-  the raw call pattern with `unit` set fails (`ndarray` has no `value_in`),
-  so `Ph4_Gravity` passes quantities with `unit=units.pc`.
+- `import Ph4_Gravity` and `--help` work from `Codes/`; `py_compile` passes.
+  `ruff` reports one pre-existing F401 in `Gravity.py` (`particles` imported
+  but unused).
+- Absolute time with `max_iter=2`, 15 stars, 100 MSun, `dt_output = 0.001
+  nbody`, `dt_snapshot = 0.002 nbody`, `t_end = 9000 yr`: 7 loops, 3
+  restarts; `Time Code` was 1490.80, 2981.61, 4472.41, 5963.21, 7454.01,
+  8944.82, 9000.0 yr (no reset to 0 at restarts); final model time exactly
+  9000.0 yr, no overshoot; snapshots at 2981.61, 5963.21 and 8944.82 yr; no
+  `restart_stars`; headers appear once per CSV; 15 particles / 100 MSun
+  conserved; `_initial_particles` is `None` after setup.
+- Restart from file (`restart=True` on the previous output directory):
+  `last_snap = 3`, timestamp `8944.818 yr` read into `time_simulation` and
+  PH4 `model_time`; further evolution continued at absolute times
+  (10435.62, 11926.42, restart, 13417.23, 13944.82 yr) and wrote `stars_4`
+  at `11926.424 yr`; no duplicate CSV headers.
+- Channel copies (`channel_code_to_local`, `channel_local_to_code`):
+  mass, position (`x,y,z`), velocity (`vx,vy,vz`) and radius are copied
+  exactly in both directions (max difference `0.0` in printed precision).
+  `escaped` survives code->local copies and `evolve_model`; setup's
+  `copy_all_attributes()` brings `potential_in_code` and `timestep` onto
+  local particles (code particles have `potential_in_code`, `timestep`,
+  `radius` but not `escaped`/`index`).
+- Escaping CSV with a forced escaping star: 14 fields, scalar
+  `Epot_code_specific = -490221.4618` matching `potential_in_code` and
+  `Ek_core_specific = 500014191250.0` matching `0.5*|v - v_core|^2`
+  (no bracketed arrays).
 
 ## Known limitations
 
-- **Nearest-neighbour criterion**: single neighbour chosen over all
-  `self.particles` (including already escaped when conserved); no
-  `Ekin == 0` guard; no binary retry; the 1 % threshold is empirical
-  (N-body6xx-like) and not derived in code.
-- **Escape frame**: core velocity is density-weighted (intentional) rather
-  than cluster center-of-mass velocity; `potential_in_code` is PH4's stored
-  potential, which may not correspond exactly to synchronized positions in
-  block-timestep mode (UNKNOWN without a direct check).
-- **Boundary and flags**: `out_of_box_distance` grows monotonically (10x
-  current bounded virial radius, not the "20x initial virial radius" mentioned
-  in old comments); escaped flags are never cleared (no re-entry); if
-  `conserve_escaped=False`, deletion removes mass/momentum/energy without
-  bookkeeping and the mode-switch assertion forbids previously flagged
-  snapshots.
-- **Restart/CSV quirks**: post-restart snapshot drift and direct
-  `restart_codes` epoch issue described above; `restart_stars` is not read;
-  `STOP` is looked up in the current working directory, not `<path>`; `t_end`
-  is not converted through the converter; a final snapshot is not forced when
-  the loop ends; fresh runs do not clear old snapshots/CSV rows; open files
-  are not explicitly closed.
-- **Escape CSV definitions**: logged `Epot`/`Ek` differ from the selection
-  quantities (unsoftened potential and origin-frame kinetic specific energy).
-- **Print/diagnostics**: `print_parameters_nbody` appends duplicate dumps on
-  every `evolve_model`, uses broad `except:` and has no timestamp;
-  `print_stats` uses private `code._options['mode']` and assumes
-  `n_workers_nbody` exists.
-- **Plummer cutoffs**: 3.35 / 0.95535 are consistent but their physical
-  motivation is not documented in the repository; they differ from AMUSE
-  defaults (22.8 / 0.999).
-- **Legacy references**: `sys.path.append('/home/bcuevas/')`; old comment
-  claiming 20 virial radii was replaced in the module docstring.
+- **Escape diagnostics**: nearest-neighbour search over `self.particles`
+  includes escaped stars when conserved; no `Ekin == 0` guard; binary retry
+  not implemented; flags never cleared; deletion branch
+  (`conserve_escaped=False`) removes mass/momentum without bookkeeping.
+  The current deletion code uses `synchronize_to` on the full particle sets
+  and should be tested explicitly after the switch to `local_bodies`.
+- **`t_relax` and boundary**: `t_relax` uses initial `n_stars`, `total_mass`
+  and `r_scale`; `out_of_box_distance` is monotone in the current bounded
+  virial radius (10x), as intended. The `25 * t_relax` gate is active.
+- **`potential_in_code`**: read after `synchronize_model()` and the
+  code->local copy, so it corresponds to the synchronized state; PH4's
+  softened potential includes its `_TINY_ = 2**-52` floor in nbody units
+  (equivalent to `0.437 RSun**2` with the 1 pc converter), so values differ
+  from an unsoftened Newtonian potential.
+- **I/O quirks**: `STOP` is looked up in the current working directory, not
+  `<path>`; `path_write` must end with `/` and is not validated; a fresh run
+  in an existing directory keeps old CSV rows/snapshots (append is
+  intentional); no final snapshot is forced at `t_end`; open file handles are
+  not closed explicitly; `restart_codes` stops the old `Gravity` without
+  closing its CSV handles (new instance reopens in append mode).
+- **Diagnostics**: `print_parameters_nbody` appends a timestamped dump on
+  every `evolve_model` call (duplicates across restarts); `print_stats` uses
+  private `code._options['mode']`; `sys.path.append('/home/bcuevas/')` is a
+  legacy cluster path.
+- **Defaults**: `main` (`restart=True`, `t_end=5e5 yr`, `r_stars=4.7 RSun`,
+  `conserve_escaped=False`), `Ph4Gravity` (`restart=False`, `r_stars=1 RSun`),
+  `evolve_model` (`t_end=1e4 yr`, `conserve_escaped=True`) and CLI
+  (`restart=0`, `conserve_escaped=0`, `t_end=1 Myr`, `r_stars=4.7 RSun`)
+  differ. CLI restart/conserve flags are int 0/1 for bash convenience.
+- **Plummer cutoffs**: 3.35 / 0.95535 are internally consistent (~95.5 % mass)
+  but their motivation is not documented in the repository; they differ from
+  AMUSE defaults (22.8 / 0.999).
