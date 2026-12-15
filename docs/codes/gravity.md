@@ -57,8 +57,9 @@ For each pair reported in `collision_detection.particles(0)` and
    `[0]` of the pair);
 4. the other particle is removed from `code.particles` and `local_bodies`,
    and `chan_to_code.copy()` pushes the merged state back;
-5. both particles are logged to `collision_info.csv`; energies of
-   `local_bodies` before and after are logged to `collision_energy_loss.csv`.
+5. both particles are logged to `collision_info.csv`; kinetic and potential
+   energies of the wrapped code before and after are logged to
+   `collision_energy_loss.csv`.
 
 `t_start` is only an epoch offset for prints and CSV timestamps;
 `evolve_model(t_end)` uses the code's own time coordinate.
@@ -67,10 +68,16 @@ The mass check and the linear-momentum check use a relative tolerance of
 `1e-3` (momentum is compared by magnitude, using the larger of the before and
 after values as scale, so a change of direction alone is not detected).
 
-The collision energies use AMUSE's `Particles.potential_energy()` and
-`Particles.kinetic_energy()` on `local_bodies`. The potential is computed in a
-Python loop over pairs, O(N^2) in the number of particles, and without
-softening; it is only evaluated when a collision occurs.
+The collision energies are read from the wrapped code through
+`self.potential_energy` and `self.kinetic_energy` (properties delegating to
+the PH4 code), not recomputed on `local_bodies`. The potential is the code's
+softened potential: PH4 includes `epsilon_squared` plus an internal
+`_TINY_ = 2**-52` term in the squared distance (an effective floor of
+`0.437 RSun**2` with the 1 pc converter), so absolute values differ from the
+unsoftened Newtonian sum. Reading the code energies after
+`chan_to_code.copy()` leaves the code in `RUN` via automatic
+`synchronize_model`; do not read them while the code is in `UPDATE` between
+`remove_particles` and the channel copy.
 
 ## Block timesteps and synchronization
 
@@ -117,6 +124,16 @@ Verified with `debug` on 2026-12-15 using temporary output under
   `3.0 MSun`, total momentum `[-50, 0, 0] MSun km/s` conserved to a relative
   difference of ~1e-14, the momentum assertion passes, and both CSV files are
   written and flushed.
+- End-to-end collision test through `Gravity` with three particles (`1 + 2`
+  MSun at 5 RSun plus a `1 MSun` star at 500 RSun) using
+  `self.potential_energy`/`self.kinetic_energy`: no exceptions; two merges
+  (`1+2 -> 3 MSun`, then `3+1 -> 4 MSun`) were logged. The first
+  `collision_energy_loss.csv` row records `Ep_ini = -3.63199e+41 J` and
+  `Ep_f = -2.28064e+39 J` (matching the PH4 code values and the expected
+  `3 + 1 MSun` pair potential), `Ek_ini = 2.17848e+41 J` and
+  `Ek_f = 8.27875e+38 J`; the final merge gives `Ep_f = 0 J` and
+  `dif_Ep_perc = 100` without division problems. No `NaN` or `inf` values.
+  A second `evolve_model` call after the collisions works.
 - Reading `g.code.potential_energy` right after the merge works without
   exception (returns `0 J` for the single remaining particle). Reading either
   live code energy triggers the automatic state transition to `RUN`
@@ -150,8 +167,10 @@ Verified with `debug` on 2026-12-15 using temporary output under
 - **Loop guard**: if the code does not advance its `model_time`, `evolve_model`
   breaks after three such steps with a `Manual break` message and can return
   slightly before `t_end`.
-- **Collision energy cost**: `local_bodies.potential_energy()` is O(N^2) and
-  unsoftened; it runs only on collisions, but can be costly for large N.
+- **Potential definition**: collision energies come from the PH4 code, so the
+  potential includes `epsilon_squared` and the internal `_TINY_` floor; its
+  absolute value differs from the unsoftened Newtonian sum (about 5 % for a
+  ~2 RSun pair with the 1 pc converter and ~0.9 % at 5 RSun).
 - `index` lives only on `local_bodies`, not on `code.particles`; code
   particles are matched to local ones by `key`.
 - `collision_detection` is disabled by default on PH4; `Gravity` enables it.
