@@ -1,15 +1,14 @@
 # Codes/Gravity.py
 
-`Gravity` wraps an initialized AMUSE N-body code (`ph4` in production, `petar`
-through `PetarGravity`) and adds sticky-sphere collision handling. It is the
-only place in `Codes/` that detects and merges stellar collisions.
+`Gravity` wraps an initialized AMUSE N-body code (`ph4`) and adds sticky-sphere
+collision handling. It is the only place in `Codes/` that detects and merges
+stellar collisions.
 
 ## Place in the data flow
 
 Instantiated by:
 
 - `Ph4Gravity.initialize_code` (`Codes/Ph4_Gravity.py`)
-- `PetarGravity.initialize_code` (`Codes/Petar_Gravity.py`)
 - `NewBridgeGasStars.new_code_gravity` (`Codes/Bridge/NewTiger.py`)
 
 Each driver creates the N-body code and sets its parameters *after*

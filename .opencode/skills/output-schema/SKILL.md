@@ -40,7 +40,6 @@ This file has **four different column sets** depending on the driver:
 | --- | --- |
 | `Fi_gas` | `N_Snap,time_sph_yr,maximum_density_gas [g*cm^-3]` |
 | `Ph4_Gravity` | `N_Snap,Time_nbody_yr,min_stars_tstep_yr,max_stars_tstep_yr,block_tsteps,sync_time_s,total_steps` |
-| `Petar_Gravity` | `N_Snap,Time_nbody_yr,code_tstep_yr,r_bin_Rsun,r_out_Rsun,r_search_min_Rsun,ratio_r_cut` |
 | `NewTiger` | `N_Snap,time_sph_yr,time_nbody_yr,maximum_density_gas [g*cm^-3]` |
 
 `SnapshotReader.get_snapshot_index` requires `N_Snap` and accepts either

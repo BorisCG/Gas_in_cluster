@@ -1,7 +1,7 @@
 """Adapter around an AMUSE N-body code with sticky-sphere collisions.
 
-``Gravity`` wraps an already initialized AMUSE gravity code (``ph4`` or
-``petar``) and adds collision detection and merging on top of its integrator.
+``Gravity`` wraps an already initialized AMUSE gravity code (``ph4``) and
+adds collision detection and merging on top of its integrator.
 The code's own particle set (``particles``) is the state used for the
 integration; ``local_bodies`` (``nbody_particles``) is a local copy used as a
 writable staging area during a collision. Two AMUSE channels keep them
@@ -32,8 +32,7 @@ Notes
   ``bodies`` do not provide one; collision handling uses it to identify
   particles.
 - Local imports require the working directory to be ``Codes/`` for
-  ``Ph4_Gravity.py`` and ``Petar_Gravity.py``; ``NewTiger.py`` imports the
-  module as ``Codes.Gravity``.
+  ``Ph4_Gravity.py``; ``NewTiger.py`` imports the module as ``Codes.Gravity``.
 - ``kinetic_energy`` and ``potential_energy`` are properties delegating to
   the wrapped code, so they return the current energies.
 - The linear-momentum assertion in ``solve_collision`` compares the
@@ -78,8 +77,8 @@ def truncate(num, decimals=4):
     factor = 10 ** decimals
     return int(num * factor) / factor
 
-# FROZEN: imported by Codes/Ph4_Gravity.py, Codes/Petar_Gravity.py,
-# Codes/Bridge/NewTiger.py - do not rename or remove
+# FROZEN: imported by Codes/Ph4_Gravity.py, Codes/Bridge/NewTiger.py
+# - do not rename or remove
 class Gravity:
     """Adapter around an AMUSE N-body code with sticky-sphere collisions.
 
