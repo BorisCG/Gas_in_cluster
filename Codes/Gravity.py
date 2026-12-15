@@ -12,7 +12,8 @@ Collisions use a sticky-sphere approximation: the pair is merged into the
 more massive particle (larger index if masses are equal), conserving total
 mass and linear momentum. The survivor takes the center-of-mass position and
 velocity, and its radius is rescaled assuming constant density. Collision
-events and the energy change of the local particle set are appended to
+events and the kinetic and potential energies before and after the merge
+(an energy-loss row) are appended to
 ``<path>sim_data/collision_info.csv`` and
 ``<path>sim_data/collision_energy_loss.csv``.
 
@@ -38,9 +39,13 @@ Notes
 - The linear-momentum assertion in ``solve_collision`` compares the
   post-merge momentum with the pre-merge total using a relative tolerance of
   1e-3 (on magnitudes, so a change of direction alone is not detected).
-- Collision energies are computed with AMUSE's ``Particles.potential_energy``
-  and ``kinetic_energy`` on ``local_bodies`` (O(N**2) in the number of
-  particles, no softening), only when a collision occurs.
+- Collision energies are read from the wrapped code through the
+  ``potential_energy`` and ``kinetic_energy`` properties. The potential is
+  the code's softened potential; PH4 adds an internal ``_TINY_ = 2**-52``
+  term to the squared distance (with the 1 pc converter this is an effective
+  constant floor of ``0.437 RSun**2``), so it differs from the unsoftened
+  Newtonian potential. Reading these properties can trigger the automatic
+  ``synchronize_model`` transition to ``RUN``.
 - If the wrapped code does not advance its ``model_time``, ``evolve_model``
   aborts after three such steps and can return before ``t_end``.
 """
@@ -308,10 +313,14 @@ class Gravity:
         -----
         - The surviving and deleted particles are appended to
           ``collision_info.csv`` before the merge.
-        - The kinetic and potential energy of ``local_bodies`` before and
+        - The kinetic and potential energy of the wrapped code before and
           after the merge are appended to ``collision_energy_loss.csv``.
-          These energies use AMUSE's ``Particles`` methods (O(N**2) for the
-          potential, no softening) and are computed only on collisions.
+          They are read from ``self.potential_energy`` and
+          ``self.kinetic_energy``, which delegate to the PH4 code (softened
+          potential, including PH4's ``_TINY_ = 2**-52`` floor in the squared
+          distance). Reading them from ``EVOLVED`` or ``CHANGED`` triggers
+          the automatic ``synchronize_model`` transition to ``RUN``; do not
+          read them while the code is in state ``UPDATE``.
         - Mass conservation is checked with a relative tolerance of 1e-3.
         - The linear-momentum assertion compares the magnitude of the
           survivor's momentum after the merge with the pair's total momentum
@@ -333,8 +342,8 @@ class Gravity:
             assert distance_position <= distance_radius, f"#-# (coll. error) particles distance {distance_position.in_(units.RSun)} > radius sum {distance_radius.in_(units.RSun)}!"
 
             bodies_in_encounter=particles_in_encounter.get_intersecting_subset_in(self.local_bodies)
-            ep_ini = self.local_bodies.potential_energy()
-            ek_ini = self.local_bodies.kinetic_energy()
+            ep_ini = self.potential_energy
+            ek_ini = self.kinetic_energy
             
             print('#-# Encounter at t: ', (self.code.model_time + self.t_start).in_(units.yr),
                   ' | Masses: ',particles_in_encounter.mass.in_(units.MSun), flush = True) # Print the time of encounter and masses of the stars
@@ -412,8 +421,8 @@ class Gravity:
             assert abs(initial_mass - self.local_bodies.total_mass())/min(initial_mass, self.local_bodies.total_mass()) <= .001, \
                 f"#-# (coll. error) total mass not conserved {initial_mass.in_(units.MSun)}, {self.local_bodies.total_mass().in_(units.MSun)}!"
 
-            ep_f = self.local_bodies.potential_energy()
-            ek_f = self.local_bodies.kinetic_energy()
+            ep_f = self.potential_energy
+            ek_f = self.kinetic_energy
 
             self.collision_energy_loss.write(','.join(map(str, [(self.code.model_time + self.t_start).value_in(units.yr),
                                                                 ek_ini.value_in(units.J),
