@@ -62,6 +62,18 @@ For each pair reported in `collision_detection.particles(0)` and
 `t_start` is only an epoch offset for prints and CSV timestamps;
 `evolve_model(t_end)` uses the code's own time coordinate.
 
+## Block timesteps and synchronization
+
+`ph4` evolves particles with individual block timesteps. When a collision is
+detected, `evolve_model` returns without synchronizing, so the particles are
+at staggered times when the pair is merged. `synchronize_model()` advances all
+particles to the current system time (that of the most evolved particle).
+`Gravity` does not call it explicitly: `chan_to_code.copy()` leaves the code
+in state `CHANGED`, and AMUSE's state machine invokes `synchronize_model` as
+the transition back to `RUN` before the next evolution. `Ph4_Gravity.py`
+additionally calls `self.stars_code.code.synchronize_model()` after
+`evolve_model` when the code exposes it (`hasattr`).
+
 ## Runtime checks (AMUSE 2023.4.1.dev0, PH4)
 
 Verified with `debug` on 2026-12-15 using temporary output under

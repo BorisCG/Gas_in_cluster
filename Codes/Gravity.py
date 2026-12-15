@@ -391,8 +391,10 @@ class Gravity:
             # Finally, delete the absorbed particle
             self.code.particles.remove_particles(part_to_del.get_intersecting_subset_in(self.code.particles))
             self.local_bodies.remove_particle(part_to_del.get_intersecting_subset_in(self.local_bodies))
-            # Push the merged local state to the code. PH4 is left in state
-            # CHANGED; the next evolve_model call synchronizes it automatically.
+            # Push the merged local state to the code. After a collision stop,
+            # ph4 block-timestep particles are at staggered times; the code
+            # enters state CHANGED and AMUSE calls synchronize_model (syncing
+            # all particles to the system time) on the next evolve_model.
             self.chan_to_code.copy()
 
             # -- Check mass conservation
