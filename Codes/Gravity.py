@@ -27,15 +27,20 @@ Notes
 -----
 - ``path`` must end with ``/`` and ``<path>sim_data/`` must already exist;
   the driver classes create it before instantiating ``Gravity``.
-- ``bodies`` must carry an ``index`` attribute, used by ``solve_collision``
-  to identify particles; without it a collision raises ``AttributeError``.
+- ``local_bodies`` gets an ``index`` channel numbered from 1 when the input
+  ``bodies`` do not provide one; collision handling uses it to identify
+  particles.
 - Local imports require the working directory to be ``Codes/`` for
   ``Ph4_Gravity.py`` and ``Petar_Gravity.py``; ``NewTiger.py`` imports the
   module as ``Codes.Gravity``.
-- ``kinetic_energy`` and ``potential_energy`` are snapshots taken in
-  ``__init__``, not live properties.
-- The linear-momentum assertion in ``solve_collision`` compares a value with
-  itself and therefore cannot fail.
+- ``kinetic_energy`` and ``potential_energy`` are properties delegating to
+  the wrapped code, so they return the current energies.
+- The linear-momentum assertion in ``solve_collision`` compares the
+  post-merge momentum with the pre-merge total using a relative tolerance of
+  1e-3 (on magnitudes, so a change of direction alone is not detected).
+- Collision energies are computed with AMUSE's ``Particles.potential_energy``
+  and ``kinetic_energy`` on ``local_bodies`` (O(N**2) in the number of
+  particles, no softening), only when a collision occurs.
 - If the wrapped code does not advance its ``model_time``, ``evolve_model``
   aborts after three such steps and can return before ``t_end``.
 """
@@ -88,6 +93,11 @@ class Gravity:
         Output directory prefix, ending with ``/``.
     t_start : Quantity
         Epoch offset [yr] used in log messages and CSV timestamps.
+
+    Notes
+    -----
+    ``kinetic_energy`` and ``potential_energy`` are properties that read the
+    current energies from the wrapped code.
     """
 
     def __init__(self, gravity_code, bodies, t_start=0.|units.yr, path = ''):
@@ -104,8 +114,8 @@ class Gravity:
             optional and only bound when available.
         bodies : Particles
             Stellar particles to add to the code. Must provide ``position``,
-            ``velocity``, ``mass``, ``radius`` and ``index`` as AMUSE
-            quantities.
+            ``velocity``, ``mass`` and ``radius`` as AMUSE quantities. If
+            ``index`` is missing, ``local_bodies`` receives ``1..N``.
         t_start : Quantity, optional
             Epoch offset added to ``model_time`` in prints and CSV files,
             not used for integration. Defaults to ``0. | units.yr``.
@@ -121,10 +131,10 @@ class Gravity:
         Notes
         -----
         Adds ``bodies`` to the code and commits them, binds the optional
-        gravity-field methods, stores scalar snapshots of the code energies,
-        enables ``collision_detection``, builds ``local_bodies`` and the two
-        channels, and opens the collision CSV files in append mode. Headers
-        are written only when a file is empty.
+        gravity-field methods, enables ``collision_detection``, builds
+        ``local_bodies`` (creating ``index`` if absent) and the two channels,
+        and opens the collision CSV files in append mode. Headers are written
+        only when a file is empty.
         """
         # --- Some configurations
         self.path = path        # Path for writing info files
@@ -145,10 +155,6 @@ class Gravity:
         except Exception as e:
             print(f'#  Unexpected error: {type(e).__name__} - {e}. Not "get_potential_at_point" in gravity code')
 
-        # Scalar snapshots taken at construction, not live properties.
-        self.kinetic_energy=self.code.kinetic_energy
-        self.potential_energy=self.code.potential_energy
-
         # --- Stopping conditions: collision detection
         self.sc_col=self.code.stopping_conditions.collision_detection
         self.sc_col.enable()
@@ -158,6 +164,9 @@ class Gravity:
         # during a collision.
         self.local_bodies=Particles(0)
         self.local_bodies.add_particles(bodies)
+        if not hasattr(self.local_bodies, 'index'):
+            self.local_bodies.index = np.arange(1, len(self.local_bodies) + 1)
+        
         self.chan_to_code = self.local_bodies.new_channel_to(self.code.particles)
         self.chan_to_part = self.code.particles.new_channel_to(self.local_bodies)
 
@@ -173,7 +182,17 @@ class Gravity:
         if self.collision_energy_loss.tell() == 0:
             self.collision_energy_loss.write('Sim_time_yr,Ek_ini_J,Ek_f_J,dif_Ek_perc,Ep_ini_J,Ep_f_J,dif_Ep_perc'+ '\n')
             self.collision_energy_loss.flush()
+    
+    @property
+    def kinetic_energy(self):
+        """Current total kinetic energy of the wrapped code."""
+        return self.code.kinetic_energy
 
+    @property
+    def potential_energy(self):
+        """Current total potential energy of the wrapped code."""
+        return self.code.potential_energy
+    
     @property
     def model_time(self):
         """Current model time of the wrapped code (AMUSE quantity)."""
@@ -285,28 +304,22 @@ class Gravity:
         None
             Modifies ``local_bodies`` and the code's particle set in place.
 
-        Raises
-        ------
-        AttributeError
-            If the particles lack the ``index`` attribute used to pick the
-            survivor.
-
         Notes
         -----
         - The surviving and deleted particles are appended to
           ``collision_info.csv`` before the merge.
         - The kinetic and potential energy of ``local_bodies`` before and
           after the merge are appended to ``collision_energy_loss.csv``.
+          These energies use AMUSE's ``Particles`` methods (O(N**2) for the
+          potential, no softening) and are computed only on collisions.
         - Mass conservation is checked with a relative tolerance of 1e-3.
-        - The linear-momentum assertion compares ``new_linear_momentum``
-          with itself, so it cannot fail; conservation relies on the merge
-          formula, not on this check.
+        - The linear-momentum assertion compares the magnitude of the
+          survivor's momentum after the merge with the pair's total momentum
+          before it, with tolerance ``1e-3 * max(before, after)``. Comparing
+          magnitudes does not detect a change of direction.
         - The radius scaling uses particle ``[0]`` of the pair, whose order
           comes from the stopping condition, so the reference radius is not
           necessarily that of the surviving particle.
-        - The last flush writes ``collision_info`` instead of
-          ``collision_energy_loss``; data are not lost only because the
-          files are flushed/closed at process exit.
         """
         #-- Check mass conservation
         initial_mass = self.particles.total_mass()
@@ -383,9 +396,7 @@ class Gravity:
             new_linear_momentum = self.local_bodies[self.local_bodies.index == id_mmo].total_momentum().lengths()
 
             #-- Check linear momentum conservation
-            # NOTE: new_linear_momentum is compared with itself, so this
-            # assertion always passes and does not verify conservation.
-            assert abs(new_linear_momentum - new_linear_momentum)/min(new_linear_momentum, new_linear_momentum) < 0.001, \
+            assert abs(new_linear_momentum - lineal_momentum) <= 1e-3 * max(lineal_momentum, new_linear_momentum), \
                 f'#-# (coll. error) linear momentum not conserved {lineal_momentum} (before), {new_linear_momentum} (after)!'
             
             # Finally, delete the absorbed particle
@@ -410,6 +421,6 @@ class Gravity:
                                                                 100*(ek_ini - ek_f)/ek_ini,
                                                                 ep_ini.value_in(units.J),
                                                                 ep_f.value_in(units.J),
-                                                                100*(ep_ini - ep_f)/ep_ini])) + '\n');self.collision_info.flush()  # NOTE: flushes collision_info, not collision_energy_loss.
-        
+                                                                100*(ep_ini - ep_f)/ep_ini])) + '\n')
+            self.collision_energy_loss.flush()
         return
