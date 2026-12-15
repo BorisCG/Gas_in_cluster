@@ -34,14 +34,15 @@ directory `Codes/`); `NewTiger.py` imports it as `Codes.Gravity`.
 
 - `Gravity(gravity_code, bodies, t_start, path)`: adds `bodies` to the code,
   commits them, enables `collision_detection`, builds the local copy
-  `local_bodies` and the two channels, and opens the CSV logs.
+  `local_bodies` and the two channels, and opens the CSV logs. If `bodies` do
+  not carry `index`, `local_bodies.index` is created as `1..N`.
 - `evolve_model(t_end)`: evolves the code, handling collisions in a loop.
 - `solve_collision()`: merges every pair reported by the stopping condition.
 - Properties mirroring the code: `model_time`, `model_name`, `parameters`,
   `recommit_particles`, `recompute_timesteps`, `stop`, `particles`,
   `nbody_particles` (`local_bodies`), `smoothing_eps2`.
-- `kinetic_energy` and `potential_energy`: scalar snapshots taken in
-  `__init__`, not live values.
+- `kinetic_energy` and `potential_energy`: properties delegating to the
+  wrapped code, returning its current total energies.
 
 ## Collision handling
 
@@ -62,6 +63,15 @@ For each pair reported in `collision_detection.particles(0)` and
 `t_start` is only an epoch offset for prints and CSV timestamps;
 `evolve_model(t_end)` uses the code's own time coordinate.
 
+The mass check and the linear-momentum check use a relative tolerance of
+`1e-3` (momentum is compared by magnitude, using the larger of the before and
+after values as scale, so a change of direction alone is not detected).
+
+The collision energies use AMUSE's `Particles.potential_energy()` and
+`Particles.kinetic_energy()` on `local_bodies`. The potential is computed in a
+Python loop over pairs, O(N^2) in the number of particles, and without
+softening; it is only evaluated when a collision occurs.
+
 ## Block timesteps and synchronization
 
 `ph4` evolves particles with individual block timesteps. When a collision is
@@ -70,7 +80,9 @@ at staggered times when the pair is merged. `synchronize_model()` advances all
 particles to the current system time (that of the most evolved particle).
 `Gravity` does not call it explicitly: `chan_to_code.copy()` leaves the code
 in state `CHANGED`, and AMUSE's state machine invokes `synchronize_model` as
-the transition back to `RUN` before the next evolution. `Ph4_Gravity.py`
+the transition back to `RUN` on the next evolution or attribute read (for
+example, the first read from `code.particles` after the collision stop changes
+`EVOLVED -> RUN` through `synchronize_model` as well). `Ph4_Gravity.py`
 additionally calls `self.stars_code.code.synchronize_model()` after
 `evolve_model` when the code exposes it (`hasattr`).
 
@@ -85,7 +97,11 @@ Verified with `debug` on 2026-12-15 using temporary output under
   `potential_energy`, `get_gravity_at_point`, `get_potential_at_point`,
   `stopping_conditions.collision_detection`).
 - `kinetic_energy` and `potential_energy` on `ph4` are quantity properties,
-  not callables.
+  not callables. The `Gravity` properties delegate to them: in a two-particle
+  run without collision they changed from `2.98338e+36 J` and
+  `-7.59211e+39 J` to `1.43676e+37 J` and `-7.60349e+39 J` after
+  `evolve_model`, matching `g.code.kinetic_energy` and
+  `g.code.potential_energy` exactly.
 - `code.particles` attributes can be modified directly and through channels;
   `chan.copy()` updates the code immediately. After a channel copy PH4 is in
   state `CHANGED`; a following `evolve_model` synchronizes automatically via
@@ -93,29 +109,37 @@ Verified with `debug` on 2026-12-15 using temporary output under
   and is not needed after a channel copy.
 - `code.particles.remove_particles(...)` works on PH4 and subsequent evolution
   works.
-- End-to-end merge with two particles carrying `index = [1, 2]`: collision at
-  `t = 0.0002439 yr`, one surviving particle of 3.0 MSun, total momentum
-  conserved (`-50 MSun km/s`), both CSV files written.
-- Without an `index` attribute on the input particles, a collision raises
-  `AttributeError` at `solve_collision` (production ICs set `index`).
+- Input particles without `index` get `local_bodies.index = [1, 2]` in
+  `Gravity.__init__`; `code.particles` does not keep a user-defined `index`
+  channel.
+- End-to-end merge with two particles without `index` (`1 MSun` and
+  `2 MSun`): collision at `t = 0.0002439 yr`, one surviving particle of
+  `3.0 MSun`, total momentum `[-50, 0, 0] MSun km/s` conserved to a relative
+  difference of ~1e-14, the momentum assertion passes, and both CSV files are
+  written and flushed.
+- Reading `g.code.potential_energy` right after the merge works without
+  exception (returns `0 J` for the single remaining particle). Reading either
+  live code energy triggers the automatic state transition to `RUN`
+  (`EVOLVED -> RUN` or `CHANGED -> RUN`, via `synchronize_model`); subsequent
+  `evolve_model` calls still work.
+- Kinematics of the code and local energies agree (`kinetic_energy` exactly),
+  but the PH4 potential is softened and uses its cached force-evaluation
+  potentials: in the test pair it was ~5 % smaller in magnitude than
+  `local_bodies.potential_energy()` at contact and ~0.9 % at 5 RSun.
 - `recommit_particles` is callable but raises from state `RUN`.
 
 ## Known limitations
 
-- **Momentum assertion is vacuous**: `abs(new_linear_momentum -
-  new_linear_momentum)` compares a value with itself and always passes;
-  momentum conservation relies on the merge formula.
 - **`new_radius` reference**: uses `bodies_in_encounter[0].radius`, so the
   result depends on the order of the stopping-condition pair, not necessarily
   on the survivor's radius.
-- **Stale energies**: `Gravity` stores `self.kinetic_energy` and
-  `self.potential_energy` at construction; drivers read these attributes
-  during the run, so the stellar energies they report are the initial ones.
 - **`sim_data/` precondition**: `Gravity` does not create the directory; the
   driver must create it and pass a `path` ending with `/`.
 - **Loop guard**: if the code does not advance its `model_time`, `evolve_model`
   breaks after three such steps with a `Manual break` message and can return
   slightly before `t_end`.
-- **Flush typo**: after writing `collision_energy_loss.csv`, the code flushes
-  `collision_info` instead.
+- **Collision energy cost**: `local_bodies.potential_energy()` is O(N^2) and
+  unsoftened; it runs only on collisions, but can be costly for large N.
+- `index` lives only on `local_bodies`, not on `code.particles`; code
+  particles are matched to local ones by `key`.
 - `collision_detection` is disabled by default on PH4; `Gravity` enables it.
