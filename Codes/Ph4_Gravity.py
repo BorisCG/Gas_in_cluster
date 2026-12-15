@@ -1,16 +1,73 @@
-# Script to model protostars embedded in gas cloud with a plummer density profile (for both gas and protostars).
-# Collisions are treated using the sticky sphere approximation, with mass and linear momentum conservation.
-# Ejections are included by comparing potential and kinetic energy once a star is beyond 20 times the initial virial radius of the cloud.
+"""Standalone PH4 simulation of a truncated Plummer star cluster.
+
+Drives one AMUSE ``ph4`` code through the ``Gravity`` adapter
+(``Codes/Gravity.py``): generates initial conditions, advances the system in
+chunks, delegates sticky-sphere collision handling to ``Gravity``, detects
+escaping stars, and writes HDF5 snapshots plus CSV logs.
+
+Physics
+-------
+- Initial stars: ``amuse.ic.plummer.new_plummer_model`` with
+  ``radius_cutoff=3.35``, ``mass_cutoff=0.95535`` and ``do_scale=True``.
+  Both cutoffs select the same truncation (~95.5 % of the mass is kept); the
+  model is then mapped to SI with ``nbody_to_si(total_mass, r_scale)``.
+  AMUSE produces equal masses, so the later ``mass = total_mass / n_stars``
+  override found in older versions was redundant.
+- Gravity: ``ph4`` with softening ``epsilon_squared = (0.05 RSun)**2``,
+  ``force_sync=True`` and ``timestep_parameter=0.01``.
+- Collisions: sticky-sphere merges with mass and linear momentum conservation,
+  implemented in ``Gravity.solve_collision``.
+- Ejections (``check_escaping``): N-body6xx-like criterion. A star is flagged
+  as escaped when it is beyond the out-of-box distance, has positive total
+  specific energy relative to the density-weighted core velocity (kinetic >
+  |potential|), moves outward (``(r - r_core) . (v - v_core) > 0``), and its
+  pair potential with its nearest neighbour is less than 1 % of the pair
+  internal kinetic energy (so removing it would not perturb that neighbour).
+  Escape checks start after ``25 * t_relax`` to avoid flagging stars during
+  core collapse. The binary-neighbour refinement (skip a binary neighbour and
+  retry the next closest) is not implemented.
+- Core frame: the density-weighted core position/velocity comes from
+  ``core_center_vel`` (``Codes/core_center_vel.py``), which weights particles
+  by the inverse cube of their k-th nearest-neighbour distance so that a
+  distant escaping star cannot drag the core centre (as a plain centre of mass
+  would).
+
+Files and time convention
+-------------------------
+All outputs go under ``<path>`` (must end with ``/``):
+- ``stars_0``, ``stars_<N>``: HDF5 snapshots (AMUSE ``write_set_to_file``).
+- ``restart_stars``: HDF5 checkpoint written by ``restart_codes`` (not read
+  automatically by ``setup``, which resumes from the last ``stars_<N>``).
+- ``sim_data/snapshot_info.csv`` and ``sim_data/escaping_info.csv``: see
+  ``docs/reference/output-files.md``.
+- ``sim_data/Initial_parameters.txt``: PH4 parameter dump.
+- ``sim_data/collision_info.csv`` and ``sim_data/collision_energy_loss.csv``:
+  written by ``Gravity``.
+
+The PH4 code always starts at ``model_time = 0``; absolute epoch time is kept
+in ``self.time_simulation`` and added to ``model_time`` whenever times are
+printed or written.
+
+Notes
+-----
+- The local imports require the working directory to be ``Codes/`` (or the
+  script directory on ``sys.path``).
+- ``sys.path.append('/home/bcuevas/')`` is a legacy cluster path; it is
+  harmless when the directory does not exist.
+- See ``docs/codes/ph4_gravity.md`` for the runtime checks and known
+  limitations (escape criteria, restart timing, parameter dump warnings).
+"""
 
 ###--- Libraries to be used ---###
 import sys
+# Legacy cluster path; harmless when it does not exist.
 sys.path.append('/home/bcuevas/')
 
 from Gravity import Gravity
 from amuse.ic import plummer
 
-from amuse.datamodel import Particles,particles
-from amuse.units import units, constants, nbody_system, quantities, generic_unit_system
+from amuse.datamodel import Particles
+from amuse.units import units, constants, nbody_system, quantities
 from amuse.community.ph4.interface import ph4
 from amuse.io import write_set_to_file, read_set_from_file
 
@@ -18,39 +75,82 @@ import os,time
 import numpy as np
 from pandas import read_csv
 
-from Analysis.tools.get_data import core_center_vel
+from core_center_vel import core_center_vel
 
-# Truncate function
+
 def truncate(num, decimals=4):
+    """Truncate a float toward zero to the given number of decimals.
+
+    Parameters
+    ----------
+    num : float
+        Value to truncate; used here for elapsed times [s].
+    decimals : int, optional
+        Number of decimal places kept. Defaults to 4.
+
+    Returns
+    -------
+    float
+        Truncated value.
+    """
     factor = 10 ** decimals
     return int(num * factor) / factor
 
+
 def core_center_corevel(particles, k = 6):
-    center, velocity = core_center_vel(particles.x.value_in(units.m),
-                                       particles.y.value_in(units.m),
-                                       particles.z.value_in(units.m),
-                                       particles.vx.value_in(units.m*units.s**-1),
-                                       particles.vy.value_in(units.m*units.s**-1),
-                                       particles.vz.value_in(units.m*units.s**-1),
-                                       particles.mass.value_in(units.kg),
-                                       k=k)
+    """Compute the density-weighted core position and velocity.
 
-    center_in_units = particles.position[0]
-    center_in_units[0] = center[0] | units.m
-    center_in_units[1] = center[1] | units.m
-    center_in_units[2] = center[2] | units.m
+    Wrapper around ``core_center_vel`` that passes AMUSE quantities.
 
-    velocity_in_units = particles.velocity[0]
-    velocity_in_units[0] = velocity[0] | units.m*units.s**-1
-    velocity_in_units[1] = velocity[1] | units.m*units.s**-1
-    velocity_in_units[2] = velocity[2] | units.m*units.s**-1
-    return center_in_units, velocity_in_units
+    Parameters
+    ----------
+    particles : Particles
+        Particle set with ``x``, ``y``, ``z``, ``vx``, ``vy``, ``vz`` and
+        ``mass`` quantities.
+    k : int, optional
+        Neighbour order for the inverse-distance-cubed weights. Defaults to 6.
+
+    Returns
+    -------
+    tuple of VectorQuantity
+        Core center (unit ``pc``) and core velocity (unit ``km/s``; this is
+        the fixed output unit of ``core_center_vel``'s unit-aware branch).
+    """
+    center, velocity = core_center_vel(particles.x,
+                                       particles.y,
+                                       particles.z,
+                                       particles.vx,
+                                       particles.vy,
+                                       particles.vz,
+                                       particles.mass,
+                                       k_neighbors=k, 
+                                       unit = units.pc)
+    return center, velocity
 
 ###############################################################################################################################
 ######################################################### Super Class #########################################################
 #_____________________________________________________________________________________________________________________________#
 
 class Ph4Gravity:
+    """Standalone PH4 N-body simulation of a star cluster.
+
+    Attributes
+    ----------
+    converter : nbody_system.nbody_to_si
+        Unit converter defined by ``total_mass`` and ``r_scale``.
+    particles : Particles
+        Driver particle set. After ``setup`` it contains the attributes
+        ``radius``, ``index``, ``escaped`` and the PH4-derived channels.
+    stars_code : Gravity
+        Wrapped PH4 code and collision handler, created by ``initialize_code``.
+    time_simulation : Quantity
+        Absolute epoch time [yr] of the current state.
+    last_snap : int
+        Index of the most recent snapshot ``stars_<N>``.
+    status : str
+        ``'None'``, ``'Initialized'`` or ``'Restarted'``.
+    """
+
     def __init__(self,
                  total_mass,
                  r_scale,
@@ -58,7 +158,32 @@ class Ph4Gravity:
                  path_write,
                  restart = False,
                  r_stars =1. | units.RSun):
-        
+        """Configure the simulation and open the output logs.
+
+        Parameters
+        ----------
+        total_mass : Quantity
+            Total stellar mass; with ``r_scale`` defines the nbody-to-SI
+            converter.
+        r_scale : Quantity
+            Length scale (~virial radius) for the converter.
+        n_stars : int
+            Number of star particles.
+        path_write : str
+            Output directory prefix. Must end with ``/``; the code appends
+            ``stars_*`` and ``sim_data/...`` directly.
+        restart : bool, optional
+            If True, ``setup`` resumes from the last ``stars_<N>`` file.
+        r_stars : Quantity, optional
+            Stellar radius assigned to every particle (default
+            ``1. | units.RSun``).
+
+        Notes
+        -----
+        Creates ``<path>sim_data`` and opens ``escaping_info.csv``,
+        ``snapshot_info.csv`` and ``Initial_parameters.txt`` in append mode.
+        Headers are written only when a file is empty.
+        """
         # System properties
         self.total_mass = total_mass           # Total mass of stars
         self.r_scale = r_scale                 # Scale parameter for system
@@ -85,7 +210,26 @@ class Ph4Gravity:
             self.escaping_info.flush()
     
     def setup(self, mode_nbody = 'cpu', n_workers_nbody = 8):
-        
+        """Initialize particles, the PH4 code and the particle channels.
+
+        Parameters
+        ----------
+        mode_nbody : str, optional
+            PH4 execution mode (``'cpu'`` or ``'gpu'``). Defaults to ``'cpu'``.
+        n_workers_nbody : int, optional
+            Number of PH4 workers in CPU mode. Forced to 1 in GPU mode.
+
+        Notes
+        -----
+        With ``self.restart=True``, reads the last ``stars_<N>`` snapshot
+        (ordered by filename length), requires the ``radius`` and ``index``
+        channels, and takes the epoch from the HDF5 timestamp. Otherwise calls
+        ``initialize_plummer_model`` and writes ``stars_0``.
+
+        Then calls ``initialize_code``, creates three AMUSE channels, copies
+        all attributes from gravity particles to ``self.particles``, writes the
+        ``snapshot_info.csv`` header if needed, and calls ``print_stats``.
+        """
         # initialize particles distribution (gas and stars)
         if self.restart:
             
@@ -145,11 +289,24 @@ class Ph4Gravity:
         self.print_stats()
     
     def initialize_plummer_model(self):
+        """Create the initial truncated Plummer particle set and write ``stars_0``.
+
+        Notes
+        -----
+        AMUSE ``plummer.new_plummer_model`` truncates the Plummer model at
+        ``mass_cutoff = min(mass_cutoff, fraction(radius_cutoff))``, where
+        ``fraction(r) = rfrac**3 / (1 + rfrac**2)**1.5`` and
+        ``rfrac = r * 16 / (3 * pi)``. With ``radius_cutoff=3.35`` this
+        fraction is ~0.9553, matching ``mass_cutoff=0.95535``: the outer
+        ~4.5 % of the infinite Plummer mass is discarded. ``do_scale=True``
+        rescales the truncated set to standard nbody units (virial
+        equilibrium) and ``convert_nbody=self.converter`` maps it to SI, so
+        masses are already equal to ``total_mass / n_stars``.
+        """
         self.particles = plummer.new_plummer_model(self.n_stars, convert_nbody=self.converter, do_scale=True,
                                                    radius_cutoff=3.35, mass_cutoff=0.95535)
         self.particles.radius = self.r_stars
         self.particles.index = np.arange(len(self.particles)) + 1
-        self.particles.mass = self.total_mass / self.n_stars
         self.particles.escaped = False
         self.particles.move_to_center()
         self.last_snap = 0
@@ -158,7 +315,22 @@ class Ph4Gravity:
         return
 
     def initialize_code(self, mode_nbody = 'cpu', n_workers_nbody = 8):
+        """Create and configure the PH4 code, then wrap it in ``Gravity``.
 
+        Parameters
+        ----------
+        mode_nbody : str, optional
+            PH4 execution mode (``'cpu'`` or ``'gpu'``). Defaults to ``'cpu'``.
+        n_workers_nbody : int, optional
+            Number of PH4 workers in CPU mode (forced to 1 in GPU mode).
+
+        Notes
+        -----
+        Parameters must be set *after* ``initialize_code()`` because PH4
+        resets them when initialized. ``Gravity`` adds the particles, commits
+        them, enables collision detection and creates the local copy used for
+        collision handling.
+        """
         # --- Creating code
         if mode_nbody == 'gpu':
             nbody_code = ph4(self.converter, mode=mode_nbody, redirection='none', verbose=False)
@@ -175,9 +347,18 @@ class Ph4Gravity:
         self.stars_code = Gravity(gravity_code = nbody_code, bodies = self.particles, t_start=self.time_simulation, path = self.path)
         self.n_workers_nbody = n_workers_nbody
     
-    # Function for writing parameters of nbody code
     def print_parameters_nbody(self):
-    
+        """Append the PH4 parameter list to ``Initial_parameters.txt``.
+
+        Notes
+        -----
+        Iterates over ``self.stars_code.parameters.__dir__()``; parameters that
+        can be read are written as ``name: value``, others only as ``name``.
+        The file is appended, not rewritten, and this method is called at the
+        start of every ``evolve_model`` run, so repeated calls (including
+        after restarts) duplicate the dump. No timestamp is recorded. Some
+        unconverted parameter values can trigger AMUSE overflow warnings.
+        """
         self.parameters_codes.write(''+"\n");self.parameters_codes.flush()
         self.parameters_codes.write(f'----------  Parameters {self.stars_code.model_name}  ----------'+"\n");self.parameters_codes.flush()
         self.parameters_codes.write(''+"\n");self.parameters_codes.flush()
@@ -191,10 +372,17 @@ class Ph4Gravity:
         return
         
     def print_stats(self):
-    
+        """Print a summary of the initialized system to stdout.
+
+        Notes
+        -----
+        Reads PH4 private option ``_options['mode']`` and ``n_workers_nbody``,
+        so it should be called after ``initialize_code``. Prints total mass,
+        particle masses/radii, virial radius, code mode, timesteps, softening
+        and epoch time.
+        """
         print('#####################################',flush=True)
-        
-        #######################',flush=True)
+
         print('# --- System initialized ---',flush=True)
         print('#',flush=True)
         print('# Model status:', self.status,flush=True)
@@ -223,7 +411,27 @@ class Ph4Gravity:
         return
     
     def restart_codes(self, t_now):
+        """Write a checkpoint and re-create the PH4 wrapper and channels.
 
+        Parameters
+        ----------
+        t_now : Quantity
+            Absolute epoch time [yr] stored as the timestamp of
+            ``restart_stars``.
+
+        Notes
+        -----
+        Intended to work around memory growth during long runs. Writes
+        ``<path>restart_stars`` (not read automatically by ``setup``), stops
+        the ``Gravity``/PH4 code, rebuilds it with ``initialize_code`` (new
+        PH4 ``model_time = 0``), and recreates the three channels. It does not
+        update ``self.time_simulation`` (the caller in ``evolve_model``
+        already tracks the absolute time) and does not call
+        ``copy_all_attributes()`` on the recreated gravity-to-stars channel.
+        The previous ``Gravity`` CSV handles are left for garbage collection;
+        the new instance reopens them in append mode without duplicating
+        headers.
+        """
         write_set_to_file(self.particles, self.path + 'restart_stars', format='hdf5', timestamp=t_now,
                           compression=True, compression_opts=7, close_file=True, overwrite_file = True)
 
@@ -248,6 +456,55 @@ class Ph4Gravity:
         return
         
     def check_escaping(self, t_start, conserve_escaped = True):
+        """Flag or delete stars that satisfy the escape criteria.
+
+        Parameters
+        ----------
+        t_start : Quantity
+            Absolute epoch offset [yr] added to ``stars_code.model_time``
+            when writing ``escaping_info.csv``.
+        conserve_escaped : bool, optional
+            If True (default), escaped particles stay in the code and are
+            marked with ``escaped = True``. If False, they are removed from
+            ``self.particles``, ``nbody_particles`` and the code particles.
+
+        Returns
+        -------
+        bool
+            True if at least one particle was flagged as escaped.
+
+        Notes
+        -----
+        Works on ``bounded = particles[escaped == False]``; returns False if
+        there are 3 or fewer bounded particles. Updates
+        ``out_of_box_distance = max(10 * bounded.virial_radius(), previous)``
+        (so the boundary never shrinks) and computes the core position and
+        velocity with ``core_center_corevel(bounded, k=7)``.
+
+        Candidate selection outside the box:
+        - positive total specific energy relative to the core velocity:
+          ``0.5 * |v - v_core|**2 > |potential_in_code|``, where
+          ``potential_in_code`` is PH4's softened specific potential;
+        - outward motion: ``(r - r_core) . (v - v_core) > 0``.
+
+        Then each candidate is compared with its nearest neighbour (search
+        over ``self.particles``): the pair potential energy is computed with
+        the PH4 softening ``smoothing_eps2`` and compared with the pair
+        internal kinetic energy in the pair center-of-mass frame. A star is
+        marked escaped when ``|Epot| / Ekin <= 0.01``, i.e. it moves fast
+        enough relative to its neighbour that removing it should not affect
+        it (N-body6xx-like criterion).
+
+        Known limitations: the nearest-neighbour search includes already
+        escaped particles when ``conserve_escaped=True``; ``Ekin == 0`` is
+        not guarded; there is no special treatment when the nearest neighbour
+        belongs to a binary (no retry with the next neighbour); escaped flags
+        are never cleared (no re-entry); deleting particles removes their
+        mass, momentum and potential without bookkeeping; the CSV columns
+        ``Epot`` and ``Ek`` log ``i.potential()`` (unsoftened) and
+        ``i.specific_kinetic_energy()`` (origin frame), not the selection
+        quantities.
+        """
         escaped=False
         mask_ligated = self.particles.escaped == False
         bounded = self.particles[mask_ligated]
@@ -264,9 +521,6 @@ class Ph4Gravity:
 
         # First, we check particles out of box
         core_cent, cm_velocity = core_center_corevel(bounded, k = 7)
-        #core_cent, core_rad = bounded.densitycentre_coreradius_coredens(self.converter)[:2]
-        #core_cent, core_rad = self.converter.to_si(core_cent), self.converter.to_si(core_rad)
-        #cm_velocity = bounded[(bounded.position-core_cent).lengths()<=2*core_rad].center_of_mass_velocity()
         out_of_box = bounded[(bounded.position-core_cent).lengths()>=self.out_of_box_distance]
 
         if out_of_box.is_empty():
@@ -275,7 +529,6 @@ class Ph4Gravity:
         
         # Second, We look at the unbound particles
         for pout in out_of_box:
-            #pout.potent=self.particles.potential(self.stars_code.smoothing_eps2)[self.particles.key == pout.key]
             pout.potent=self.particles.potential_in_code[self.particles.key == pout.key]
         mask_unbound = 0.5*(out_of_box.velocity-cm_velocity).lengths()**2 > abs(out_of_box.potent) # We have to check the potential
         unbound=out_of_box[mask_unbound]
@@ -299,7 +552,7 @@ class Ph4Gravity:
                 # Calculate potential and kinetic energy respect to nearest neighbour
                 nn_i = nneighbours[self.particles.index == i.index]
                 two_particles = Particles(particles=[i, nn_i])
-                Epot_nneighbour = two_particles.potential_energy(1 | units.RSun**2)
+                Epot_nneighbour = two_particles.potential_energy(self.stars_code.smoothing_eps2)
                 V2 = ((two_particles.velocity - two_particles.center_of_mass_velocity()).lengths()**2)
                 Ekin = (((V2/2)*two_particles.mass)).sum()
 
@@ -346,6 +599,20 @@ class Ph4Gravity:
             return escaped
 
     def write_snap_info(self, t_start = 0 | units.yr, initialize = False):
+        """Write the header or one row of ``sim_data/snapshot_info.csv``.
+
+        Parameters
+        ----------
+        t_start : Quantity, optional
+            Absolute epoch offset [yr] added to the code's ``model_time``.
+        initialize : bool, optional
+            If True, write only the header when the file is empty.
+
+        Notes
+        -----
+        Columns: ``N_Snap,Time_nbody_yr,min_stars_tstep_yr,
+        max_stars_tstep_yr,block_tsteps,sync_time_s,total_steps``.
+        """
         if initialize:
             if self.snapshot_info.tell() == 0:
                 self.snapshot_info.write('N_Snap,Time_nbody_yr,min_stars_tstep_yr,max_stars_tstep_yr,block_tsteps,sync_time_s,total_steps'+ '\n')
@@ -361,8 +628,56 @@ class Ph4Gravity:
                                                     self.stars_code.parameters.total_steps])) + '\n')
         self.snapshot_info.flush()
     
-    def evolve_model(self, t_end = 1e4 | units.yr, dt_output = 1 | nbody_system.time, dt_snapshot = 1 | nbody_system.time,
-                     compression_level = 7, max_iter = 200, conserve_escaped = True):
+    def evolve_model(self, t_end = 1e4 | units.yr, dt_output = 1 | nbody_system.time, 
+                     dt_snapshot = 1 | nbody_system.time, compression_level = 7, max_iter = 200, 
+                     conserve_escaped = True):
+        """Run the simulation loop until ``t_end``.
+
+        Parameters
+        ----------
+        t_end : Quantity, optional
+            Absolute end time [yr]; compared with ``t_start + t_now``.
+        dt_output : Quantity, optional
+            Evolution chunk per loop; converted with ``converter.to_si`` and
+            then expressed in ``yr``.
+        dt_snapshot : Quantity, optional
+            Snapshot cadence; converted the same way.
+        compression_level : int, optional
+            HDF5 compression level passed to ``write_set_to_file`` (default 7).
+        max_iter : int, optional
+            Number of loop iterations before ``restart_codes`` is called
+            (default 200).
+        conserve_escaped : bool, optional
+            Passed to ``check_escaping``; if False, escaped particles are
+            deleted from both particle sets.
+
+        Notes
+        -----
+        Prints the run configuration and PH4 parameter dump, converts the time
+        steps, and computes
+        ``t_cross = sqrt((2 * r_scale)**3 / (G * total_mass))`` and
+        ``t_relax = 0.1 * n_stars * t_cross / log(n_stars)``. The escape
+        check is only executed when ``t_start + t_now >= 25 * t_relax``, to
+        avoid flagging stars during core collapse (which typically occurs
+        around 20-25 relaxation times). If the run starts after that time,
+        the last out-of-box distance is recovered from
+        ``escaping_info.csv``.
+
+        Each loop iteration: restarts codes if ``iterations >= max_iter``;
+        stops if a ``STOP`` file exists in the current working directory;
+        advances ``Gravity.evolve_model(t_now + dt_output)`` and copies the
+        gravity-to-stars channel; calls ``synchronize_model`` if available;
+        runs ``check_escaping`` when the relaxation gate is satisfied; writes
+        ``stars_<last_snap>`` and a ``snapshot_info.csv`` row when
+        ``model_time >= t_evolve``; updates ``self.time_simulation`` and
+        prints energies, timings and the absolute time. At the end it stops
+        the code. A final snapshot is not forced on exit.
+
+        Known quirks: the snapshot test is an exact ``>=`` comparison, so the
+        first snapshot after a ``max_iter`` restart can be delayed by one
+        loop because of floating-point rounding; ``t_end`` is not converted
+        through ``converter.to_si`` and must be an absolute physical time.
+        """
 
         # #-# Print some important info before began the simulation
 
@@ -392,7 +707,7 @@ class Ph4Gravity:
 
         #--- Some other parameters
         iterations=0 # Variable for checking restart, by comparing with max_iter.
-        t_rel_factor = 10 # Checking escapers began at t_relax*t_rel_factor
+        t_rel_factor = 25 # Start escape checks after 25 initial t_relax (core collapse).
 
         # --- Relaxation timescale for checking escapers
         # First, we check relaxation timescale for ligated stars
@@ -400,11 +715,13 @@ class Ph4Gravity:
         t_cross = (R_cluster ** 3 / (constants.G * self.total_mass)).sqrt()
         t_relax = 0.1 * self.n_stars * t_cross / np.log(self.n_stars)
 
-        # If simulation time is lower than t_relax, do nothing
+        # Before the escape-check epoch, arm the first check; after it, start
+        # checking immediately and recover the last out-of-box distance.
         if t_start <= t_relax*t_rel_factor:
             first_check_escapers = True
             print(f'|-| Initial relaxation timescale: {t_relax.value_in(units.yr):.2f} yr. Checking escapers after '
                   f'{(t_relax*t_rel_factor).value_in(units.yr):.2f} yr', flush=True)
+        
         # If simulation time is bigger than t_relax, use last out of box distance
         else:
             t_relax = 0.0 | units.yr
@@ -444,12 +761,11 @@ class Ph4Gravity:
             
             # ---- Check escaping stars
             t_check_esc = 0
-            if True:#t_start + t_now >= t_relax * t_rel_factor:
+            if t_start + t_now >= t_relax * t_rel_factor:
                 # If first escape, let escape just a few stars
                 if first_check_escapers:
                     first_check_escapers = False
-                    Lrad = self.particles.LagrangianRadii()[0]
-                    self.out_of_box_distance = min(Lrad[-1]*0.99, self.particles.virial_radius()*10)
+                    self.out_of_box_distance = self.particles.virial_radius()*10
                     print(f'#-# First out of box distance: {self.out_of_box_distance.in_(units.pc)}')
 
                 t_check_esc = time.time()
@@ -457,6 +773,8 @@ class Ph4Gravity:
                 t_check_esc = time.time() - t_check_esc
 
             # ---- Write snapshot
+            # NOTE: exact comparison; after a restart a boundary value can be
+            # missed because of floating-point rounding (one loop late).
             t_write = 0
             if self.stars_code.model_time >= t_evolve:
                 # Begin to measure writing time
@@ -481,7 +799,7 @@ class Ph4Gravity:
                 t_write = time.time() - t_write
                 actions += ' writing snap |'
             
-            # ---- Print some runtime information after every full bridge+accretion step (KDK)
+            # ---- Print runtime information after every loop iteration
 
             self.time_simulation = t_now+t_start
             ep_stars = self.stars_code.potential_energy
@@ -513,7 +831,43 @@ class Ph4Gravity:
 def main(total_mass, r_scale, n_stars, path_write, restart = True, r_stars =4.7 | units.RSun, mode_nbody ='cpu',
          n_workers_nbody = 8, t_end = 5e5 | units.yr, dt_output = 1 | nbody_system.time, dt_snapshot = 1 | nbody_system.time,
          max_iter = 200, seed = 2025, conserve_escaped = False):
+    """Run a standalone Ph4Gravity simulation.
 
+    Parameters
+    ----------
+    total_mass : Quantity
+        Total stellar mass.
+    r_scale : Quantity
+        Length scale (~virial radius) used by the converter.
+    n_stars : int
+        Number of stars.
+    path_write : str
+        Output directory prefix; must end with ``/``.
+    restart : bool, optional
+        Resume from the last ``stars_<N>`` snapshot (default True).
+    r_stars : Quantity, optional
+        Initial stellar radius (default ``4.7 | units.RSun``).
+    mode_nbody : str, optional
+        PH4 mode (``'cpu'`` or ``'gpu'``).
+    n_workers_nbody : int, optional
+        Number of CPU workers.
+    t_end : Quantity, optional
+        Absolute end time (default ``5e5 | units.yr``).
+    dt_output, dt_snapshot : Quantity, optional
+        Evolution and snapshot steps (default ``1 | nbody_system.time``).
+    max_iter : int, optional
+        Loop iterations before ``restart_codes`` (default 200).
+    seed : int, optional
+        Seed for the global NumPy RNG (default 2025).
+    conserve_escaped : bool, optional
+        Keep escaped stars in the code (default False).
+
+    Notes
+    -----
+    The defaults differ from ``new_option_parser`` (CLI defaults: restart 0,
+    ``t_end = 1 Myr``) and from ``Ph4Gravity`` (``restart=False``,
+    ``r_stars = 1 RSun``).
+    """
     print('Random seed: ', seed, flush = True)
     np.random.seed(seed)
     
@@ -529,8 +883,15 @@ def main(total_mass, r_scale, n_stars, path_write, restart = True, r_stars =4.7 
            
 
 
-###The function which defines the options....---------------------------------------------------------------------------------------   
 def new_option_parser():   
+    """Build the command-line option parser for the standalone script.
+
+    Options include output path and restart flag, PH4 mode/workers, loop
+    restart count, random seed, system mass/scale, end time, output and
+    snapshot steps, star count and stellar radius. Units are handled by
+    AMUSE's ``OptionParser`` (``--Mtot`` in MSun, ``--rscale`` in pc,
+    ``--tend`` in Myr, time steps in nbody time, ``--rstars`` in RSun).
+    """
     from amuse.units.optparse import OptionParser
     result = OptionParser()
 
