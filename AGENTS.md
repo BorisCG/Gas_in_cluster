@@ -3,7 +3,7 @@
 ## What this project is
 
 Simulation code for a thesis on gas and star clusters: SPH gas (AMUSE `fi`),
-direct N-body gravity (`ph4`, `petar`), and a custom bridge coupling both.
+direct N-body gravity (`ph4`), and a custom bridge coupling both.
 
 Two halves:
 - `Codes/`    runs simulations and writes snapshots.
@@ -18,7 +18,6 @@ Data flow: `Codes` -> HDF5 snapshots + CSV info -> `Analysis` -> tables/figures.
 - `Codes/Fi_gas.py`             SPH gas code
 - `Codes/Fi_gas_v2.py`          older variant, not the active path
 - `Codes/Ph4_Gravity.py`        ph4 runs, collisions, ejections
-- `Codes/Petar_Gravity.py`      subclass of `Ph4Gravity` using petar
 - `Codes/Bridge/NewTiger.py`    main coupling driver
 - `Codes/Bridge/Bridge.py`      low-level coupling routines
 - `Analysis/tools/`             data extraction and derived quantities
