@@ -125,7 +125,19 @@ Verified with `debug` on 2026-12-15 using temporary output under
 - Kinematics of the code and local energies agree (`kinetic_energy` exactly),
   but the PH4 potential is softened and uses its cached force-evaluation
   potentials: in the test pair it was ~5 % smaller in magnitude than
-  `local_bodies.potential_energy()` at contact and ~0.9 % at 5 RSun.
+  `local_bodies.potential_energy()` at contact and ~0.9 % at 5 RSun. Part of
+  this offset comes from PH4's internal `_TINY_ = 2**-52` added to `r**2` in
+  nbody units; with the 1 pc converter that is an effective floor of
+  `0.437 RSun**2`, much larger than `epsilon_squared = 0.0025 RSun**2`.
+- Reading `code.kinetic_energy` or `code.potential_energy` after
+  `chan_to_code.copy()` (state `CHANGED`) triggers `CHANGED -> RUN` through
+  `synchronize_model` and returns the recomputed values: with a third star at
+  500 RSun, after merging 1 + 2 MSun the code potential changed from
+  `-3.63e+41 J` (collision configuration) to `-2.28e+39 J` (merged star + third
+  star), matching the expected pair potential to ~1e-6; moving the third star
+  through a channel changed it to `-1.90e+39 J`. The potential is not stale.
+  Do not read code energies while the code is in state `UPDATE` (between
+  `remove_particles` and `chan_to_code.copy()`).
 - `recommit_particles` is callable but raises from state `RUN`.
 
 ## Known limitations
