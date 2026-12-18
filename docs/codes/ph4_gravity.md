@@ -75,10 +75,10 @@ initialization):
 - `timestep_parameter = 0.01`
 
 It then constructs `Gravity(gravity_code=nbody_code, bodies=self.particles,
-t_start=0 | units.yr, path=self.path)`, sets the absolute PH4 model time with
-`self.stars_code.code.set_time(self.time_simulation)`, ensures `escaped`
-exists on the local particles, releases `_initial_particles`, and stores
-`n_workers_nbody`.
+t_start=self.time_simulation, path=self.path)`: `Gravity` adds/commits the
+particles and calls `code.set_time(t_start)`, so PH4 starts at the absolute
+epoch. It also ensures `escaped` exists on the local particles, releases
+`_initial_particles`, and stores `n_workers_nbody`.
 
 `setup` either reads the highest-numbered `stars_<N>` snapshot
 (`restart=True`, numeric suffix; requires `radius` and `index`; epoch from the
@@ -88,8 +88,9 @@ writes the `snapshot_info.csv` header if needed, and calls `print_stats()`.
 
 ### Absolute time convention
 
-PH4 is always started at the absolute simulation time
-(`code.set_time(self.time_simulation)`). There is no separate epoch offset:
+PH4 is always started at the absolute simulation time: `Gravity` receives
+`t_start=self.time_simulation` and calls `code.set_time(t_start)` after
+committing the particles. There is no separate epoch offset:
 `stars_code.model_time` is absolute and is used directly in:
 
 - the loop condition `model_time + snapshot_tol < t_end`;
