@@ -1,8 +1,28 @@
-from amuse.units import units, constants, nbody_system
+"""Python interface for the gas-star bridge kernels and KDK coupling.
+
+Provides wrappers around the compiled cross-gravity kernels (CPU via
+``kick_f`` and GPU via ``kick_gpu.so``), gravity kicks, potential energy,
+drift of the two AMUSE codes and the kick-drift-kick coupling loop
+``evolve_system``.
+
+Notes
+-----
+- The compiled sources and extensions in ``Codes/Bridge`` are third-party
+  code, not part of this repository; only this Python interface is
+  documented. ``kick_f`` and ``Accretion_f`` are f2py extensions built for the
+  active Python; ``kick_gpu.so`` is loaded with ``ctypes``.
+- Quantities are AMUSE ``Quantity``/``Particle`` channels. Conversions to and
+  from n-body units use the ``nbody_system`` converter passed by the caller.
+- ``mode='cpu'`` and ``mode='gpu'`` select the compiled kernel; they are not
+  guaranteed to implement identical force kernels (see ``docs/codes/newtiger.md``).
+"""
+
+from amuse.units import units, nbody_system
 import numpy,threading,time
 
-import sys
-sys.path.append('/home/bcuevas/Codes/Bridge/')
+import os, sys
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(_HERE)
 
 import kick_f
 import Accretion
@@ -15,7 +35,14 @@ import os
 
 # extract cuda_sum function pointer in the shared object cuda_sum.so
 def get_kick_gpu():
-    dll = ctypes.CDLL('/home/bcuevas/Codes/Bridge/kick_gpu.so', mode=ctypes.RTLD_GLOBAL)
+    """Load ``kick_gpu.so`` and return the ctypes ``kick_gpu`` symbol.
+
+    Returns
+    -------
+    ctypes._FuncPtr
+        GPU kick routine with its ctypes argument types configured.
+    """
+    dll = ctypes.CDLL(os.path.join(_HERE, 'kick_gpu.so'), mode=ctypes.RTLD_GLOBAL)
     func = dll.kick_gpu
     func.argtypes = [c_int, c_int, POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double), c_double, POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double) ]
     return func
@@ -27,6 +54,23 @@ __kick_gpu = get_kick_gpu()
 # it does all the job with types conversion
 # from python ones to C++ ones
 def kick_gpu(nstar, ngas, mstar, xstar, ystar, zstar, eps, mgas, xgas, ygas, zgas, hgas, axstar, aystar, azstar, potstar, axgas, aygas, azgas, potgas):
+    """Call the GPU ctypes kernel with ``float64`` numpy arrays.
+
+    Parameters
+    ----------
+    nstar, ngas : int
+        Number of star and gas particles.
+    mstar, xstar, ystar, zstar : ndarray
+        Star masses and positions (flattened float64 arrays).
+    eps : float
+        Coupling softening length in the code length unit.
+    mgas, xgas, ygas, zgas, hgas : ndarray
+        Gas masses, positions and smoothing lengths.
+    axstar, aystar, azstar, potstar : ndarray
+        Output arrays for stellar accelerations and potential.
+    axgas, aygas, azgas, potgas : ndarray
+        Output arrays for gas accelerations and potential.
+    """
     ms_p = mstar.ctypes.data_as(POINTER(c_double))
     xs_p = xstar.ctypes.data_as(POINTER(c_double))
     ys_p = ystar.ctypes.data_as(POINTER(c_double))
@@ -54,7 +98,14 @@ def kick_gpu(nstar, ngas, mstar, xstar, ystar, zstar, eps, mgas, xgas, ygas, zga
 
 # extract cuda_sum function pointer in the shared object cuda_sum.so
 def get_pot_en_gpu():
-    dll = ctypes.CDLL('/home/bcuevas/Codes/Bridge/kick_gpu.so', mode=ctypes.RTLD_GLOBAL)
+    """Load ``kick_gpu.so`` and return the ctypes ``pot_en_gpu`` symbol.
+
+    Returns
+    -------
+    ctypes._FuncPtr
+        GPU potential-energy routine with ctypes argument types configured.
+    """
+    dll = ctypes.CDLL(os.path.join(_HERE, 'kick_gpu.so'), mode=ctypes.RTLD_GLOBAL)
     func = dll.pot_en_gpu
     func.argtypes = [c_int, c_int, POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double), c_double, POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double), POINTER(c_double) ]
     return func
@@ -66,6 +117,21 @@ __pot_en_gpu = get_pot_en_gpu()
 # it does all the job with types conversion
 # from python ones to C++ ones
 def pot_en_gpu(nstar, ngas, mstar, xstar, ystar, zstar, eps, mgas, xgas, ygas, zgas, hgas, Ep):
+    """Call the GPU ctypes interaction-potential routine.
+
+    Parameters
+    ----------
+    nstar, ngas : int
+        Number of star and gas particles.
+    mstar, xstar, ystar, zstar : ndarray
+        Star masses and positions (float64 arrays in n-body units).
+    eps : float
+        Coupling softening length in the code length unit.
+    mgas, xgas, ygas, zgas, hgas : ndarray
+        Gas masses, positions and smoothing lengths.
+    Ep : ndarray
+        One-element output array receiving the interaction potential.
+    """
     ms_p = mstar.ctypes.data_as(POINTER(c_double))
     xs_p = xstar.ctypes.data_as(POINTER(c_double))
     ys_p = ystar.ctypes.data_as(POINTER(c_double))
@@ -84,12 +150,50 @@ def pot_en_gpu(nstar, ngas, mstar, xstar, ystar, zstar, eps, mgas, xgas, ygas, z
 
 
 def recalculate_tstep_gas(gas,Cf_coup):
+    """Estimate and apply a smaller gas timestep from its smoothing length.
+
+    Parameters
+    ----------
+    gas : Particles
+        Gas particle set with ``h_smooth``, ``ax/ay/az`` and
+        ``acx/acy/acz`` channels.
+    Cf_coup : float
+        Scaling factor applied to the estimated step.
+
+    Returns
+    -------
+    Particles
+        The same set with a ``new_tstep`` channel and updated ``tstep``
+        (only entries where ``new_tstep < tstep`` are reduced).
+    """
     gas.new_tstep=Cf_coup*numpy.sqrt( 2.*gas.h_smooth.value_in(units.AU)/numpy.sqrt( (gas.ax+gas.acx).value_in(units.AU/units.yr**2)**2 + (gas.ay+gas.acy).value_in(units.AU/units.yr**2)**2 + (gas.az+gas.acz).value_in(units.AU/units.yr**2)**2  )  ) |units.yr
     gas.tstep[gas.tstep>gas.new_tstep]=gas.new_tstep[gas.new_tstep<gas.tstep]
     return gas
 
 
 def calc_accels(stars,gas,conv,eps,mode='cpu'):
+    """Compute star-gas cross accelerations and gravitational potentials.
+
+    Parameters
+    ----------
+    stars, gas : Particles
+        Star and gas working sets. Stars need ``mass`` and ``position``;
+        gas also needs ``h_smooth``.
+    conv : nbody_system.nbody_to_si
+        Converter used to pass array values in n-body units and return SI
+        quantities.
+    eps : Quantity
+        Coupling/softening length.
+    mode : str, optional
+        Kernel selection: ``'cpu'`` (default, ``kick_f``) or ``'gpu'``
+        (``kick_gpu.so``).
+
+    Returns
+    -------
+    tuple of Quantity
+        ``(ax_gas, ay_gas, az_gas, ax_stars, ay_stars, az_stars, pot_gas,
+        pot_stars)`` with accelerations in m/s**2 and potentials in m**2/s**2.
+    """
     if mode=='gpu':
         ax_stars=numpy.empty(len(stars)).astype('float64')
         ay_stars=numpy.empty(len(stars)).astype('float64')
@@ -138,6 +242,34 @@ def calc_accels(stars,gas,conv,eps,mode='cpu'):
 
 
 def kick_particles(gas,stars,eps,dt,conv,target_code='both',mode='cpu', retacc = False):
+    """Apply a gravitational kick to gas and/or star particles in place.
+
+    Parameters
+    ----------
+    gas, stars : Particles
+        Working gas and star sets. Modified in place: ``vx, vy, vz`` receive
+        ``a * dt``, and the channels ``acx, acy, acz, potent`` are written
+        with the cross accelerations and potentials.
+    eps : Quantity
+        Coupling softening length.
+    dt : Quantity
+        Kick time interval (usually half the bridge step).
+    conv : nbody_system.nbody_to_si
+        Unit converter.
+    target_code : str, optional
+        ``'both'`` (default), ``'nbody'`` or ``'sph'``.
+    mode : str, optional
+        Kernel mode, ``'cpu'`` (default) or ``'gpu'``.
+    retacc : bool, optional
+        If True, return the acceleration/potential arrays instead of None.
+
+    Returns
+    -------
+    None or tuple
+        When ``retacc`` is True:
+        ``(ax_gas, ay_gas, az_gas, ax_stars, ay_stars, az_stars, pot_stars,
+        pot_gas)``.
+    """
     do_stars=True
     do_gas=True
     if target_code=='nbody':
@@ -175,6 +307,27 @@ def kick_particles(gas,stars,eps,dt,conv,target_code='both',mode='cpu', retacc =
     return
 
 def potential_energy(starcode,gascode,eps_nb,conv,mode='cpu'):
+    """Total gravitational potential energy of the coupled system.
+
+    Parameters
+    ----------
+    starcode : Gravity
+        Wrapped star code (provides ``particles`` and ``potential_energy``).
+    gascode : Fi
+        Gas code (provides ``gas_particles`` and ``potential_energy``).
+    eps_nb : Quantity
+        Coupling softening length.
+    conv : nbody_system.nbody_to_si
+        Unit converter.
+    mode : str, optional
+        Kernel mode for the star-gas interaction, ``'cpu'`` or ``'gpu'``.
+
+    Returns
+    -------
+    Quantity
+        Total potential energy [J]: stellar self-energy from the star code,
+        gas self-energy from Fi, plus the star-gas interaction term.
+    """
     stars=starcode.particles.copy()
     gas=gascode.gas_particles.copy()  
 
@@ -211,6 +364,22 @@ def potential_energy(starcode,gascode,eps_nb,conv,mode='cpu'):
 
 
 def drift_codes(codes,tend,use_threading=False):
+    """Advance each code independently to the absolute target ``tend``.
+
+    Parameters
+    ----------
+    codes : sequence
+        Code wrappers exposing ``evolve_model(t_end)``.
+    tend : Quantity
+        Absolute target time.
+    use_threading : bool, optional
+        If True run one Python thread per code concurrently; otherwise call
+        each code sequentially. Defaults to False.
+
+    Returns
+    -------
+    None
+    """
     threads=[]
     for x in codes:
         offset=0.|units.s
@@ -229,8 +398,50 @@ def drift_codes(codes,tend,use_threading=False):
     return
 
 
-def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,tstart,gamma,meanmwt,
+def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,gamma,meanmwt,
                   do_accretion,m_ini_sph,Cf_coup,mode):
+    """Advance the coupled system by one kick-drift-kick bridge step.
+
+    Parameters
+    ----------
+    starcode, gascode : Gravity, Fi
+        Wrapped star and gas codes.
+    stars, gas : Particles
+        Working particle sets passed to the kicks and drift channels.
+    eps : Quantity
+        Coupling softening length.
+    conv : nbody_system.nbody_to_si
+        Unit converter.
+    dt : Quantity
+        Bridge timestep.
+    tnow, tend : Quantity
+        Absolute start and end times of the step (``tend = tnow + dt``).
+    gamma : float
+        Adiabatic index for the optional accretion feedback.
+    meanmwt : Quantity
+        Mean molecular weight for the optional feedback.
+    do_accretion : bool
+        Enable the optional accretion modules (``NewTiger`` passes False).
+    m_ini_sph : Quantity
+        Initial mean gas particle mass used by accretion.
+    Cf_coup : float
+        Coupling factor passed to the gas timestep recalculation.
+    mode : str
+        Bridge kernel mode, ``'cpu'`` or ``'gpu'``.
+
+    Returns
+    -------
+    tuple
+        ``(in_sync, [t_kick_s, t_drift_s, t_copy_s, t_total_s])``. The codes
+        perform a half kick, a drift to ``tend`` (both codes), and a final
+        half kick; the loop breaks early with ``in_sync=False`` when the two
+        code times differ by at least ``0.25*dt`` after a drift.
+
+    Notes
+    -----
+    Channels between the code particle sets and the working sets are created
+    at each call; the working sets are mutated in place.
+    """
     t_tot=time.time()
     tkick=0
     tdrift=0
@@ -255,7 +466,7 @@ def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,tstart,gamma,
             first=False
             #### Also do here the angular momentum feedback....
             if do_accretion:
-                stars,gas=Accretion.ang_mom_feed(stars,gas,gascode.model_time+tstart+0.5*dt, gamma_ad=gamma,meanmwt=meanmwt)
+                stars,gas=Accretion.ang_mom_feed(stars,gas,gascode.model_time+0.5*dt, gamma_ad=gamma,meanmwt=meanmwt)
 
         else:
             t1=time.time()
@@ -264,7 +475,7 @@ def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,tstart,gamma,
 
             #### Also do here the angular momentum feedback....
             if do_accretion:
-                stars,gas=Accretion.ang_mom_feed(stars,gas,gascode.model_time+tstart+dt, gamma_ad=gamma,meanmwt=meanmwt)
+                stars,gas=Accretion.ang_mom_feed(stars,gas,gascode.model_time+dt, gamma_ad=gamma,meanmwt=meanmwt)
 
         #Before the Drift, perform a full accretion-step....
         #------------Perform the accretion step.....................................................................................................
@@ -275,7 +486,7 @@ def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,tstart,gamma,
             except:
                 chan_sph_gas.copy_attributes(['tstep'])
 
-            stars,gas,accreted=Accretion.protostellar_accretion(stars,gas,gascode.model_time+tstart+dt,gamma_ad=gamma,meanmwt=meanmwt, mini_sph=m_ini_sph, M_neigh=50*m_ini_sph, m_int_cte=True)
+            stars,gas,accreted=Accretion.protostellar_accretion(stars,gas,gascode.model_time+dt,gamma_ad=gamma,meanmwt=meanmwt, mini_sph=m_ini_sph, M_neigh=50*m_ini_sph, m_int_cte=True)
             chan_stars_nbody.copy_attributes(['x','y','z','vx','vy','vz','mass','radius'])
             chan_gas_sph.copy_attributes(['vx','vy','vz','mass'])
             chan_stars_nbody_particles.copy_attributes(['x','y','z','vx','vy','vz','mass','radius','Lx','Ly','Lz','dt_acc','accretion_rate','lowacc_time', 'track','stage','luminosity','mdot_crit','tkh','r_interact'])
@@ -335,7 +546,7 @@ def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,tstart,gamma,
 
         #### Also do here the angular momentum feedback....
         if do_accretion:
-            stars,gas=Accretion.ang_mom_feed(stars,gas,gascode.model_time+tstart+0.5*dt, gamma_ad=gamma,meanmwt=meanmwt)
+            stars,gas=Accretion.ang_mom_feed(stars,gas,gascode.model_time+0.5*dt, gamma_ad=gamma,meanmwt=meanmwt)
 
             t1=time.time()
             chan_stars_nbody.copy_attributes(['vx','vy','vz'])
