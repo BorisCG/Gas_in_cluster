@@ -53,10 +53,12 @@ All outputs go under ``<path>`` (must end with ``/``):
 - ``sim_data/collision_info.csv`` and ``sim_data/collision_energy_loss.csv``:
   written by ``Gravity``.
 
-PH4 is initialized at the absolute epoch time with ``code.set_time(...)`` and
-``evolve_model`` works entirely in absolute time; snapshots and CSV rows store
-``stars_code.model_time`` directly. After a code restart the new PH4 instance
-is set back to the same absolute time.
+PH4 is initialized at the absolute epoch time because ``Gravity`` receives
+``t_start=self.time_simulation`` and applies ``code.set_time(...)`` after
+committing the particles; ``evolve_model`` works entirely in absolute time,
+and snapshots and CSV rows store ``stars_code.model_time`` directly. After a
+code restart the new PH4 instance is set back to the same absolute time in the
+same way.
 
 Notes
 -----
@@ -357,12 +359,12 @@ class Ph4Gravity:
         Notes
         -----
         Parameters must be set *after* ``initialize_code()`` because PH4
-        resets them when initialized. ``Gravity`` adds the particles, commits
-        them, enables collision detection and creates the local copy and the
-        two channels used by the driver. PH4 is then set to the absolute epoch
-        time with ``code.set_time(self.time_simulation)``, ``escaped`` is
-        created on the local particles if missing, and the initial particle
-        set is released (``self._initial_particles = None``).
+        resets them when initialized. ``Gravity`` receives
+        ``t_start=self.time_simulation``: it adds and commits the particles,
+        applies ``code.set_time(t_start)``, enables collision detection and
+        creates the local copy and the two channels used by the driver.
+        ``escaped`` is created on the local particles if missing, and the
+        initial particle set is released (``self._initial_particles = None``).
         """
         # --- Creating code
         if mode_nbody == 'gpu':
@@ -378,8 +380,7 @@ class Ph4Gravity:
         nbody_code.parameters.timestep_parameter=0.01
 
         self.stars_code = Gravity(gravity_code=nbody_code, bodies=self.particles,
-                                  t_start=0 | units.yr, path=self.path)
-        self.stars_code.code.set_time(self.time_simulation)
+                                  t_start=self.time_simulation, path=self.path)
         if not hasattr(self.stars_code.nbody_particles, 'escaped'):
             self.stars_code.nbody_particles.escaped = False
         self._initial_particles = None
@@ -457,8 +458,9 @@ class Ph4Gravity:
         Intended to work around memory growth during long runs. Copies the
         code particles to the local working set through
         ``channel_code_to_local``, stops the ``Gravity``/PH4 code, and rebuilds
-        it with ``initialize_code`` (which restores the absolute time and
-        creates the two channels inside the new ``Gravity``). No checkpoint
+        it with ``initialize_code`` (which constructs a new ``Gravity`` with
+        ``t_start=self.time_simulation``, restoring the absolute time and the
+        two channels). No checkpoint
         file is written; ``setup(restart=True)`` resumes from the last
         ``stars_<N>`` snapshot. The previous ``Gravity`` CSV handles are left
         for garbage collection; the new instance reopens them in append mode
@@ -546,7 +548,7 @@ class Ph4Gravity:
         self.out_of_box_distance = max(bounded.virial_radius()*10, self.out_of_box_distance)
 
         # First, we check particles out of box
-        core_cent, cm_velocity = core_center_corevel(bounded, k = 7)
+        core_cent, cm_velocity = core_center_corevel(bounded, k = min(7, len(bounded) - 1))
         out_of_box = bounded[(bounded.position-core_cent).lengths()>=self.out_of_box_distance]
 
         if out_of_box.is_empty():
@@ -734,7 +736,7 @@ class Ph4Gravity:
 
         #--- Some other parameters
         iterations=0 # Variable for checking restart, by comparing with max_iter.
-        t_rel_factor = 25 # Start escape checks after 25 initial t_relax (core collapse).
+        t_rel_factor = 20 # Start escape checks after 10 initial t_relax (core collapse).
 
         # --- Relaxation timescale for checking escapers
         # First, we check relaxation timescale for ligated stars

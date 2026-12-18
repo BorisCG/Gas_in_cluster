@@ -1,34 +1,63 @@
-from amuse.units import units, constants
-import numpy
+"""Protostellar accretion and angular-momentum feedback for the bridge.
 
-import sys
-sys.path.append('/home/bcuevas/Codes/Bridge/')
+Python interface to the compiled ``Accretion_f`` extension (third-party
+compiled code, not in the repository). Gas particles inside each sink's
+interaction sphere transfer mass to the sink; the routine updates gas masses
+and the sinks' masses, radii, positions, velocities and angular momentum.
+The accretion algorithm follows Hubber, Walch & Whitworth (2013); the
+Hosokawa mass-radius relation follows Hosokawa, Omukai & Yorke (2012) and
+Hosokawa & Omukai (2009).
+
+Notes
+-----
+``acceleration`` / ``angular momentum`` feedback and accretion rates are
+returned by the compiled kernels with units converted to ``MSun``, ``pc``,
+``yr`` and ``K`` before updating the AMUSE particle sets.
+"""
+
+from amuse.units import units, constants
+
+import os, sys
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(_HERE)
 
 import Accretion_f
-' Acretion routine that removes mass from the sph particles in the gas array and updates the'
-' properties of accreting sink particles.' 
-' Every sink has a propertie called r_interact which is the radius of a sphere called interaction zone,'
-' the sph particles inside contribute to accretion onto the sink. The algorithm is base on:'
-' -Hubber, Walch & Whitworth 2013.'
-' "MR_relation" is a string which decides the analytic Mass-radius relations used to compute the new radius of the accreting sinks,'
-' the only available option at the moment is "Hosokawa" and these realtions are based on:'
-' -Hosokawa, Omukai & Yorke 2012, ApJl, 756, 93  (DOI: 10.1088/0004-637X/756/1/93).'
-' -Hosokawa & Omukai 2009, ApJl, 691, 823-846 (DOI: 10.1088/0004-637X/691/1/823).'
-' The outputs are the new set of gas particles (with updated masses) and the stars with updated masses,'
-' radii, positions, velocities and angular momentum. The output also includes the total accreted mass.'
-''
-' stars            :: Particle set of the objects that will accrete (sinks)'
-' gas              :: Particle set of the objects that will be accreted'
-' current_time     :: Current simulation time (used to compute the accretion rate and use M-R relations)'
-' dm_gas           :: To decide if removing sph particles completely(False) or slowly removing mass from them(True)'
-' n_neigh_cte      :: To adjust the radius of the interaction zone for the sink particles in order to get a roughly constant number of neighbours' 
-' m_int_cte        :: To adjust the radius of the interaction zone for the sink particles in order to get a roughly constant mass in the interaction zone'
-' gamma_ad         :: Adiabatic index for calculation of sph particles temperature'
-' meanmwt          :: Mean molecular weight (in amu) used to calculate the temperature of sph particles'
-' MR_relation      :: Only Hosokawa is available. I will include calculations by L. Haemmerle in the future'
 
 
 def protostellar_accretion(stars,gas,current_time,m_int_cte=True,M_neigh=50.|units.MSun, gamma_ad=5.0/3.0,meanmwt=1.23|units.amu,MR_relation='Hosokawa',mini_sph=3.e4 /65536 |units.MSun,r_int_min=10.|units.AU,r_int_max=500.|units.AU):
+  """Accrete gas onto sink particles for the current time.
+
+  Parameters
+  ----------
+  stars : Particles
+      Sink particles; modified in place with new masses, radii, positions,
+      velocities, angular momenta, accretion diagnostics and ``dt_acc``.
+  gas : Particles
+      Gas particles; their masses are updated in place.
+  current_time : Quantity
+      Absolute simulation time [yr].
+  m_int_cte : bool, optional
+      If True, adjust each sink's ``r_interact`` to keep the enclosed gas
+      mass close to ``M_neigh``. Defaults to True.
+  M_neigh : Quantity, optional
+      Target gas mass inside the interaction zone (default 50 MSun).
+  gamma_ad : float, optional
+      Adiabatic index used to compute gas temperature (default 5/3).
+  meanmwt : Quantity, optional
+      Mean molecular weight (default 1.23 amu).
+  MR_relation : str, optional
+      Mass-radius relation; only ``'Hosokawa'`` is available.
+  mini_sph : Quantity, optional
+      Minimum gas particle mass used by the accretion algorithm.
+  r_int_min, r_int_max : Quantity, optional
+      Allowed interaction-zone radius interval (default 10 and 500 AU).
+
+  Returns
+  -------
+  tuple
+      ``(stars, gas, accreted)`` where ``accreted`` is the total mass
+      gained by the sinks.
+  """
   maxiter=50
   #Adjustment of interaction zone radius based on enclosed mass 
   if m_int_cte:adjust_r_interact(stars,gas,M_neigh,r_int_min,r_int_max,maxiter)
@@ -46,6 +75,32 @@ def protostellar_accretion(stars,gas,current_time,m_int_cte=True,M_neigh=50.|uni
 #---------------------------------------------------
 # The function for when the dm mass accretion is used
 def fastest_accretion(stars,gas,MR_relation,sink_values,newm_star,newm_gas,newmacc_star,newx_star,newy_star,newz_star, newvx_star,newvy_star,newvz_star,newLx_star,newLy_star,newLz_star,current_time):
+    """Apply accretion kernel outputs to the star and gas particle sets.
+
+    Parameters
+    ----------
+    stars, gas : Particles
+        Sink and gas particle sets modified in place.
+    MR_relation : str
+        Mass-radius relation (``'Hosokawa'`` updates stellar radii).
+    sink_values : ndarray
+        Per-sink diagnostic array returned by the compiled accretion kernel.
+    newm_star, newm_gas, newmacc_star : ndarray
+        New sink masses, gas masses and sink accretion rates.
+    newx_star, newy_star, newz_star : ndarray
+        New sink positions [pc].
+    newvx_star, newvy_star, newvz_star : ndarray
+        New sink velocities [pc/yr].
+    newLx_star, newLy_star, newLz_star : ndarray
+        New sink angular momenta [MSun pc**2 / yr].
+    current_time : Quantity
+        Absolute time [yr] stored in ``stars.dt_acc``.
+
+    Returns
+    -------
+    tuple
+        ``(stars, gas, accreted)``; ``accreted`` is the total mass gained.
+    """
 
     #Update the properties of the sinks.....
     accreted=((newm_star|units.MSun)-stars.mass).sum()
@@ -90,7 +145,26 @@ def fastest_accretion(stars,gas,MR_relation,sink_values,newm_star,newm_gas,newma
 
 ##--------------------Function for angular momentum feedback---------------------------------------
 def ang_mom_feed(stars,gas,current_time, gamma_ad=5.0/3.0,meanmwt=1.23|units.amu):
+  """Apply angular-momentum feedback between sinks and nearby gas.
 
+  Parameters
+  ----------
+  stars, gas : Particles
+    Star (sink) and gas sets; velocities and stellar angular momenta are
+    updated in place.
+  current_time : Quantity
+    Absolute simulation time [yr] used to compute the elapsed time since
+    ``stars.dt_acc``.
+  gamma_ad : float, optional
+    Adiabatic index used for gas temperature (default 5/3).
+  meanmwt : Quantity, optional
+    Mean molecular weight (default 1.23 amu).
+
+  Returns
+  -------
+  tuple
+    ``(stars, gas)`` with updated velocities (and angular momenta for stars).
+  """
   sink_values,newvx_star,newvy_star,newvz_star,newLx_star,newLy_star,newLz_star,newvx_gas, newvy_gas,newvz_gas=Accretion_f.ang_mom_feedback(gas.x.value_in(units.parsec), gas.y.value_in(units.parsec), gas.z.value_in(units.parsec), gas.vx.value_in(units.parsec/units.yr), gas.vy.value_in(units.parsec/units.yr), gas.vz.value_in(units.parsec/units.yr), stars.x.value_in(units.parsec), stars.y.value_in(units.parsec), stars.z.value_in(units.parsec), stars.vx.value_in(units.parsec/units.yr), stars.vy.value_in(units.parsec/units.yr), stars.vz.value_in(units.parsec/units.yr), stars.Lx.value_in(units.MSun*units.parsec**2/units.yr), stars.Ly.value_in(units.MSun*units.parsec**2/units.yr), stars.Lz.value_in(units.MSun*units.parsec**2/units.yr), gas.density.value_in(units.MSun/(units.parsec**3)), ((gamma_ad-1.0)*meanmwt*gas.u/constants.kB).value_in(units.K), stars.mass.value_in(units.MSun), gas.mass.value_in(units.MSun), stars.r_interact.value_in(units.parsec), (current_time - stars.dt_acc).value_in(units.yr), gamma_ad, meanmwt.value_in(units.amu) )
 
   #update properties of the sinks and sph particles
@@ -113,6 +187,22 @@ def ang_mom_feed(stars,gas,current_time, gamma_ad=5.0/3.0,meanmwt=1.23|units.amu
 
 #--------Functions-------------------------------------------------------------------------------------------------------------------
 def get_radius2_hosokawa(stars,dt):
+  """Update sink radii/luminosities using the Hosokawa mass-radius tracks.
+
+  Parameters
+  ----------
+  stars : Particles
+    Sink particles with mass, accretion rate, radius, luminosity and track
+    attributes; modified in place.
+  dt : Quantity
+    Current absolute time [yr] used to update ``lowacc_time``.
+
+  Returns
+  -------
+  Particles
+    The updated sink particle set.
+  """
+
   #The critical accretion rates that divides the different evolution tracks for protostars
   Mcrit_SMS=0.04 #|units.MSun/units.yr
   Mcrit_VMS=1.e-6 #|units.MSun/units.yr
@@ -224,6 +314,25 @@ def get_radius2_hosokawa(stars,dt):
 
 #Function to adjust the radius of the interaction zone for the accreting sinks
 def adjust_r_interact(stars,gas,M_neigh,r_int_min,r_int_max,maxiter=50):
+    """Adjust each sink's interaction radius to enclose about ``M_neigh``.
+
+    Parameters
+    ----------
+    stars : Particles
+        Sink particles with an ``r_interact`` channel (modified in place).
+    gas : Particles
+        Gas particles providing the enclosed mass.
+    M_neigh : Quantity
+        Target enclosed gas mass.
+    r_int_min, r_int_max : Quantity
+        Allowed range for ``r_interact``.
+    maxiter : int, optional
+        Maximum adjustment iterations per sink (default 50).
+
+    Returns
+    -------
+    None
+    """
     #print('Adjusting I.Z',flush=True)
     for p in stars:
       i=0

@@ -17,15 +17,19 @@ events and the kinetic and potential energies before and after the merge
 ``<path>sim_data/collision_info.csv`` and
 ``<path>sim_data/collision_energy_loss.csv``.
 
-Units
------
+Units and time
+--------------
 Particle attributes are AMUSE quantities; the converter given to the wrapped
-code defines the mapping to SI. ``t_start`` is an epoch offset [yr] used only
-in log messages and CSV timestamps. ``evolve_model`` takes ``t_end`` in the
-code's own time coordinate, without ``t_start``.
+code defines the mapping to SI. ``t_start`` is the absolute initial epoch
+[yr]: after the particles are committed, ``__init__`` calls
+``code.set_time(t_start)``, so the wrapped code's ``model_time`` and all
+stored/printed timestamps are absolute. ``evolve_model`` takes ``t_end`` as an
+absolute target time in that same coordinate.
 
 Notes
 -----
+- The wrapped code must provide ``set_time``; it is called in ``__init__``
+  after ``commit_particles()``.
 - ``path`` must end with ``/`` and ``<path>sim_data/`` must already exist;
   the driver classes create it before instantiating ``Gravity``.
 - ``local_bodies`` gets an ``index`` channel numbered from 1 when the input
@@ -54,7 +58,7 @@ Notes
 import time
 
 from amuse.units import units
-from amuse.datamodel import Particles,particles
+from amuse.datamodel import Particles
 
 import numpy as np
 
@@ -95,13 +99,13 @@ class Gravity:
         Local copy of the code particles, exposed as ``nbody_particles``.
     path : str
         Output directory prefix, ending with ``/``.
-    t_start : Quantity
-        Epoch offset [yr] used in log messages and CSV timestamps.
 
     Notes
     -----
     ``kinetic_energy`` and ``potential_energy`` are properties that read the
-    current energies from the wrapped code.
+    current energies from the wrapped code. The absolute epoch is passed to
+    the code with ``set_time`` during construction; it is not stored as an
+    attribute.
     """
 
     def __init__(self, gravity_code, bodies, t_start=0.|units.yr, path = ''):
@@ -115,14 +119,16 @@ class Gravity:
             ``kinetic_energy``, ``potential_energy``,
             ``stopping_conditions.collision_detection`` and ``stop``.
             ``get_gravity_at_point`` and ``get_potential_at_point`` are
-            optional and only bound when available.
+            optional and only bound when available. It must also provide
+            ``set_time``, called after the particles are committed.
         bodies : Particles
             Stellar particles to add to the code. Must provide ``position``,
             ``velocity``, ``mass`` and ``radius`` as AMUSE quantities. If
             ``index`` is missing, ``local_bodies`` receives ``1..N``.
         t_start : Quantity, optional
-            Epoch offset added to ``model_time`` in prints and CSV files,
-            not used for integration. Defaults to ``0. | units.yr``.
+            Absolute initial epoch [yr], applied with
+            ``code.set_time(t_start)`` after ``commit_particles()``. Defaults
+            to ``0. | units.yr``.
         path : str, optional
             Prefix for the output files. Must end with ``/`` and point to a
             directory that already contains ``sim_data/``.
@@ -134,19 +140,20 @@ class Gravity:
 
         Notes
         -----
-        Adds ``bodies`` to the code and commits them, binds the optional
-        gravity-field methods, enables ``collision_detection``, builds
-        ``local_bodies`` (creating ``index`` if absent) and the two channels,
-        and opens the collision CSV files in append mode. Headers are written
-        only when a file is empty.
+        Adds ``bodies`` to the code and commits them, sets the absolute code
+        time with ``code.set_time(t_start)``, binds the optional gravity-field
+        methods, enables ``collision_detection``, builds ``local_bodies``
+        (creating ``index`` if absent) and the two channels, and opens the
+        collision CSV files in append mode. Headers are written only when a
+        file is empty.
         """
         # --- Some configurations
         self.path = path        # Path for writing info files
-        self.t_start=t_start    # Actual time of the simulation
 
         self.code = gravity_code
         self.code.particles.add_particles(bodies)
         self.code.commit_particles()
+        self.code.set_time(t_start)
         
         # Optional gravity-field interface: not all codes expose it.
         try:
@@ -253,8 +260,8 @@ class Gravity:
         Parameters
         ----------
         t_end : Quantity
-            Target time in the code's own time coordinate (not shifted by
-            ``t_start``), e.g. ``0.5 | units.Myr``.
+            Absolute target time in the code's time coordinate, e.g.
+            ``0.5 | units.Myr``.
 
         Returns
         -------
@@ -278,8 +285,8 @@ class Gravity:
         while self.code.model_time < t_end:
             if count >= 3:
                 print(f'#-# Manual break for loop...', flush=True)
-                print(f'#-# Model time {(self.code.model_time + self.t_start).in_(units.yr)} | '
-                      f'End time {(t_end + self.t_start).in_(units.yr)}', flush=True)
+                print(f'#-# Model time {self.code.model_time.in_(units.yr)} | '
+                      f'End time {t_end.in_(units.yr)}', flush=True)
                 break
             time_old = self.code.model_time
             self.code.evolve_model(t_end)
@@ -352,7 +359,7 @@ class Gravity:
             ep_ini = self.potential_energy
             ek_ini = self.kinetic_energy
             
-            print('#-# Encounter at t: ', (self.code.model_time + self.t_start).in_(units.yr),
+            print('#-# Encounter at t: ', self.code.model_time.in_(units.yr),
                   ' | Masses: ',particles_in_encounter.mass.in_(units.MSun), flush = True) # Print the time of encounter and masses of the stars
             
             # Second, we differentiate the index of the most massive star (if they have different masses), and save the info
@@ -371,7 +378,7 @@ class Gravity:
             part_to_del = bodies_in_encounter[bodies_in_encounter.index==id_to_rm]
             part_to_conserve = bodies_in_encounter[bodies_in_encounter.index==id_mmo]
 
-            self.collision_info.write(','.join(map(str, [(self.code.model_time + self.t_start).value_in(units.yr),
+            self.collision_info.write(','.join(map(str, [self.code.model_time.value_in(units.yr),
                                                          part_to_conserve.mass.value_in(units.MSun)[0],
                                                          part_to_conserve.x.value_in(units.pc)[0],
                                                          part_to_conserve.y.value_in(units.pc)[0],
@@ -383,7 +390,7 @@ class Gravity:
                                                          part_to_conserve.index[0],
                                                          'conserved'])) + '\n');self.collision_info.flush()
             
-            self.collision_info.write(','.join(map(str, [(self.code.model_time + self.t_start).value_in(units.yr),
+            self.collision_info.write(','.join(map(str, [self.code.model_time.value_in(units.yr),
                                                          part_to_del.mass.value_in(units.MSun)[0],
                                                          part_to_del.x.value_in(units.pc)[0],
                                                          part_to_del.y.value_in(units.pc)[0],
@@ -431,7 +438,7 @@ class Gravity:
             ep_f = self.potential_energy
             ek_f = self.kinetic_energy
 
-            self.collision_energy_loss.write(','.join(map(str, [(self.code.model_time + self.t_start).value_in(units.yr),
+            self.collision_energy_loss.write(','.join(map(str, [self.code.model_time.value_in(units.yr),
                                                                 ek_ini.value_in(units.J),
                                                                 ek_f.value_in(units.J),
                                                                 100*(ek_ini - ek_f)/ek_ini,
