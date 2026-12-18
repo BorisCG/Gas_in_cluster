@@ -32,9 +32,11 @@ directory `Codes/`); `NewTiger.py` imports it as `Codes.Gravity`.
 ## API
 
 - `Gravity(gravity_code, bodies, t_start, path)`: adds `bodies` to the code,
-  commits them, enables `collision_detection`, builds the local copy
-  `local_bodies` and the two channels, and opens the CSV logs. If `bodies` do
-  not carry `index`, `local_bodies.index` is created as `1..N`.
+  commits them, sets the absolute code epoch with `code.set_time(t_start)`,
+  enables `collision_detection`, builds the local copy `local_bodies` and the
+  two channels, and opens the CSV logs. If `bodies` do not carry `index`,
+  `local_bodies.index` is created as `1..N`. The wrapped code must provide
+  `set_time`.
 - `evolve_model(t_end)`: evolves the code, handling collisions in a loop.
 - `solve_collision()`: merges every pair reported by the stopping condition.
 - Properties mirroring the code: `model_time`, `model_name`, `parameters`,
@@ -60,8 +62,11 @@ For each pair reported in `collision_detection.particles(0)` and
    energies of the wrapped code before and after are logged to
    `collision_energy_loss.csv`.
 
-`t_start` is only an epoch offset for prints and CSV timestamps;
-`evolve_model(t_end)` uses the code's own time coordinate.
+`t_start` is the absolute initial epoch passed to the wrapped code via
+`code.set_time(t_start)` after the particles are committed; `evolve_model`
+takes an absolute target time in that same coordinate, and all prints and CSV
+timestamps use `code.model_time` directly. The wrapped code must provide
+`set_time`.
 
 The mass check and the linear-momentum check use a relative tolerance of
 `1e-3` (momentum is compared by magnitude, using the larger of the before and
@@ -115,6 +120,12 @@ Verified with `debug` on 2026-12-15 using temporary output under
   and is not needed after a channel copy.
 - `code.particles.remove_particles(...)` works on PH4 and subsequent evolution
   works.
+- Absolute time (2026-12-18): `Gravity(ph4, bodies, t_start=5|units.Myr)` sets
+  `model_time = 5000000 yr` in both the wrapper and the code; `evolve_model`
+  targets absolute times (`5 Myr + 1000 yr` reached exactly); a forced merge
+  at `5 Myr + 0.00009 yr` logged absolute times in the collision CSVs and
+  exercised `solve_collision` without the former `t_start` attribute; the
+  manual-break path also printed absolute time.
 - Input particles without `index` get `local_bodies.index = [1, 2]` in
   `Gravity.__init__`; `code.particles` does not keep a user-defined `index`
   channel.
