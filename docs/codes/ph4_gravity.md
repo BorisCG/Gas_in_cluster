@@ -118,7 +118,7 @@ the new instance (headers are not duplicated).
 ### Main loop
 
 `evolve_model(t_end, dt_output, dt_snapshot, compression_level=7,
-max_iter=200, conserve_escaped=True)`:
+max_iter=200, conserve_escaped=True, save_snapshots=True)`:
 
 1. prints configuration and the timestamped PH4 parameter dump;
 2. computes `t_cross = sqrt((2*r_scale)**3/(G*total_mass))` and
@@ -135,8 +135,9 @@ max_iter=200, conserve_escaped=True)`:
    - if `time_simulation >= 25 * t_relax`, sets the first `out_of_box_distance`
      when needed and calls `check_escaping`;
    - when `time_simulation + snapshot_tol > t_evolve`, increments `last_snap`,
-     copies code->local, writes a `snapshot_info.csv` row and HDF5 snapshot
-     `stars_<last_snap>`, and advances `t_evolve += dt_snapshot`;
+     copies code->local, writes a `snapshot_info.csv` row and, only if
+     `save_snapshots=True`, the HDF5 snapshot `stars_<last_snap>`, and
+     advances `t_evolve += dt_snapshot`;
    - prints energies, timings and the absolute `Time Code`;
 5. stops the code after the loop. A final snapshot is not forced at `t_end`.
 
@@ -182,11 +183,16 @@ restarted runs keep their history):
 
 | File | Content |
 | --- | --- |
-| `stars_0`, `stars_<N>` | HDF5 snapshots (`write_set_to_file`, compression, HDF5 timestamp = absolute `model_time`) |
+| `stars_0` | initial HDF5 snapshot (always written during setup) |
+| `stars_<N>` | evolution HDF5 snapshots (`write_set_to_file`, compression, HDF5 timestamp = absolute `model_time`), written only with `save_snapshots=True` (default) |
 | `sim_data/snapshot_info.csv` | `N_Snap,Time_nbody_yr,min_stars_tstep_yr,max_stars_tstep_yr,block_tsteps,sync_time_s,total_steps` |
 | `sim_data/escaping_info.csv` | `N_snap,time_sim_yr,desc_pc,Index,mass_MSun,x_pc,y_pc,z_pc,vx [m/s],vy [m/s],vz [m/s],radius_RSun,Epot_code_specific [m**2*s**-2],Ek_core_specific [m**2*s**-2]` |
 | `sim_data/Initial_parameters.txt` | timestamped PH4 parameter dump (appended at each `evolve_model` call) |
 | `sim_data/collision_info.csv`, `sim_data/collision_energy_loss.csv` | written by `Gravity` |
+
+With `save_snapshots=False` the code still increments `last_snap` and writes
+the `snapshot_info.csv` row at each snapshot event, but skips the HDF5 file;
+the initial `stars_0` is written during setup regardless.
 
 `Epot_code_specific` logs the PH4 softened specific potential used in the
 selection (`potential_in_code`, indexed as a scalar), and
