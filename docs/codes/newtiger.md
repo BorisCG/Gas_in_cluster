@@ -165,7 +165,8 @@ All under `<path>` (must end with `/`), append mode:
 
 | File | Columns / content |
 | --- | --- |
-| `gas_0`, `gas_<N>`, `stars_0`, `stars_<N>` | HDF5 snapshots (AMUSE `write_set_to_file`, timestamp = absolute `model_time`) |
+| `gas_0`, `stars_0` | initial HDF5 snapshots (always written during setup) |
+| `gas_<N>`, `stars_<N>` | evolution HDF5 snapshots (AMUSE `write_set_to_file`, timestamp = absolute `model_time`), written only with `save_snapshots=True` (default) |
 | `sim_data/snapshot_info.csv` | `N_Snap,time_sph_yr,time_nbody_yr,maximum_density_gas [g*cm^-3]` |
 | `sim_data/adaptive_tstep.csv` | `N_Snap,Gas_tstep_yr,min_stars_tstep_yr,max_stars_tstep_yr,tff_gas_yr,dt_coup_yr,time_sim_yr` |
 | `sim_data/kdk_info.csv` | `N_Snap,t_kick_s,t_drift_s,t_copy_s,t_loop_s,In_sync,time_sim_yr` |
@@ -176,6 +177,11 @@ All under `<path>` (must end with `/`), append mode:
 
 `kdk_info.csv` `time_sim_yr` is the end-of-step time; its `t_loop_s` column
 stores the total `Bridge.evolve_system` duration (`kdk_times[3]`).
+
+`evolve_model(..., save_snapshots=False)` skips the HDF5 `gas_<N>`/`stars_<N>`
+writes at snapshot events while still incrementing `last_snap` and writing
+the `snapshot_info.csv` row; the initial `gas_0`/`stars_0` produced by `setup`
+are always written.
 
 ## Runtime checks (AMUSE 2023.4.1.dev0, Python 3.12)
 
