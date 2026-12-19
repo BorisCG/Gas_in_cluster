@@ -39,7 +39,10 @@ Files
 -----
 All outputs go under ``<path>`` (must end with ``/``) in append mode:
 
-- ``gas_0``, ``gas_<N>``, ``stars_0``, ``stars_<N>``: HDF5 snapshots.
+- ``gas_0``, ``stars_0``: initial HDF5 snapshots (always written during
+  setup).
+- ``gas_<N>``, ``stars_<N>``: evolution HDF5 snapshots, written only when
+  ``evolve_model(..., save_snapshots=True)`` (default).
 - ``sim_data/snapshot_info.csv``: snapshot times and maximum gas density.
 - ``sim_data/escaping_info.csv``: one row per escaped star.
 - ``sim_data/adaptive_tstep.csv``: bridge timestep diagnostics.
@@ -1137,7 +1140,8 @@ class NewBridgeGasStars:
         return modified
     
     def evolve_model(self, t_end = 1e4 | units.yr, dt_snapshot = 1 | nbody_system.time,
-                     compression_level = 7, max_iter = 200, conserve_escaped = True, dt_bridge = 1 | nbody_system.time):
+                     compression_level = 7, max_iter = 200, conserve_escaped = True, 
+                     dt_bridge = 1 | nbody_system.time, save_snapshots = True):
         """Run the coupled bridge simulation until ``t_end``.
 
         Parameters
@@ -1157,6 +1161,12 @@ class NewBridgeGasStars:
         dt_bridge : Quantity, optional
             Maximum bridge timestep; converted to ``yr`` and used by
             ``calculate_dt``.
+        save_snapshots : bool, optional
+            If True (default), write the HDF5 snapshots ``gas_<N>`` and
+            ``stars_<N>`` at each snapshot event. If False, ``last_snap``
+            and the ``snapshot_info.csv`` row are still updated but the HDF5
+            files are skipped; the initial ``gas_0``/``stars_0`` written by
+            ``setup`` are not affected.
 
         Notes
         -----
@@ -1180,9 +1190,10 @@ class NewBridgeGasStars:
         channel; set ``t_now = min(gas_time, stars_time)``; if ``not in_sync``
         call ``sync_codes`` and refresh ``t_now`` from the synchronized models,
         restarting on ``reinitialize``; when
-        ``t_now >= t_relax*t_rel_factor`` check escaping stars; write
-        ``gas_<N>``/``stars_<N>`` and ``snapshot_info.csv`` when
-        ``max(model_time) >= t_evolve``; update ``time_simulation``; print
+        ``t_now >= t_relax*t_rel_factor`` check escaping stars; when
+        ``max(model_time) >= t_evolve`` update ``last_snap``, write a
+        ``snapshot_info.csv`` row and (if ``save_snapshots`` is True)
+        ``gas_<N>``/``stars_<N>``; update ``time_simulation``; print
         energies/timings; and call ``calculate_dt`` to adjust the bridge
         timestep. At the end both codes are stopped; no final snapshot is
         forced.
@@ -1354,13 +1365,15 @@ class NewBridgeGasStars:
                                          self.stars_code.model_time.value_in(units.yr),
                                          self.gas_particles.density.max().value_in(units.g/units.cm**3)])) + '\n');self.snapshot_info.flush()
                 
-                # Write files
-                write_set_to_file(self.gas_particles, self.path + 'gas_' + str(self.last_snap), format='hdf5', 
-                                  timestamp=self.gas_code.model_time, compression=True, 
-                                  compression_opts=compression_level, close_file=True, overwrite_file = True)
-                write_set_to_file(self.particles, self.path + 'stars_' + str(self.last_snap), format='hdf5', 
-                                  timestamp=self.stars_code.model_time, compression=True, 
-                                  compression_opts=compression_level, close_file=True, overwrite_file = True)
+                # Write HDF5 snapshots only if requested; the metadata row and
+                # snapshot counter above are always updated.
+                if save_snapshots:
+                    write_set_to_file(self.gas_particles, self.path + 'gas_' + str(self.last_snap), format='hdf5', 
+                                      timestamp=self.gas_code.model_time, compression=True, 
+                                      compression_opts=compression_level, close_file=True, overwrite_file = True)
+                    write_set_to_file(self.particles, self.path + 'stars_' + str(self.last_snap), format='hdf5', 
+                                      timestamp=self.stars_code.model_time, compression=True, 
+                                      compression_opts=compression_level, close_file=True, overwrite_file = True)
                 
                 
                 # After writing, update last snap

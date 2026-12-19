@@ -46,7 +46,9 @@ and ``channel_local_to_code``; the initial set is released after
 Files and time convention
 -------------------------
 All outputs go under ``<path>`` (must end with ``/``):
-- ``stars_0``, ``stars_<N>``: HDF5 snapshots (AMUSE ``write_set_to_file``).
+- ``stars_0``: initial HDF5 snapshot (always written during setup).
+- ``stars_<N>``: evolution HDF5 snapshots (AMUSE ``write_set_to_file``),
+  written only when ``evolve_model(..., save_snapshots=True)`` (default).
 - ``sim_data/snapshot_info.csv`` and ``sim_data/escaping_info.csv``: see
   ``docs/reference/output-files.md``.
 - ``sim_data/Initial_parameters.txt``: PH4 parameter dump.
@@ -659,7 +661,7 @@ class Ph4Gravity:
     
     def evolve_model(self, t_end = 1e4 | units.yr, dt_output = 1 | nbody_system.time, 
                      dt_snapshot = 1 | nbody_system.time, compression_level = 7, max_iter = 200, 
-                     conserve_escaped = True):
+                     conserve_escaped = True, save_snapshots=True):
         """Run the simulation loop until ``t_end``.
 
         Parameters
@@ -680,6 +682,12 @@ class Ph4Gravity:
         conserve_escaped : bool, optional
             Passed to ``check_escaping``; if False, escaped particles are
             deleted from both particle sets.
+        save_snapshots : bool, optional
+            If True (default), write the HDF5 snapshot ``stars_<last_snap>``
+            at each snapshot time. If False, the snapshot counter and the
+            ``snapshot_info.csv`` row are still updated but the HDF5 file is
+            skipped; ``stars_0`` written by ``initialize_plummer_model`` is
+            not affected.
 
         Notes
         -----
@@ -701,9 +709,10 @@ class Ph4Gravity:
         ``min(model_time + dt_output, t_end)``; calls ``synchronize_model`` if
         available and copies code particles to the local working set through
         ``channel_code_to_local``; updates ``self.time_simulation``; runs
-        ``check_escaping`` when the relaxation gate is satisfied; writes
-        ``stars_<last_snap>`` and a ``snapshot_info.csv`` row when
-        ``model_time + snapshot_tol > t_evolve``; prints energies, timings and
+        ``check_escaping`` when the relaxation gate is satisfied; when
+        ``model_time + snapshot_tol > t_evolve`` updates ``last_snap``,
+        writes a ``snapshot_info.csv`` row and (if ``save_snapshots`` is True)
+        ``stars_<last_snap>``; prints energies, timings and
         the absolute time. At the end it stops the code. A final snapshot is
         not forced on exit.
         """
@@ -813,11 +822,13 @@ class Ph4Gravity:
                 self.stars_code.channel_code_to_local.copy()
                 self.write_snap_info()
 
-                # Write files
-                write_set_to_file(self.particles, self.path + 'stars_' + str(self.last_snap), format='hdf5',
-                                  timestamp=self.stars_code.model_time ,
-                                  compression=True, compression_opts=compression_level, close_file=True,
-                                  overwrite_file=True)
+                # Write HDF5 snapshots only if requested; the metadata row and
+                # snapshot counter above are always updated.
+                if save_snapshots:
+                    write_set_to_file(self.particles, self.path + 'stars_' + str(self.last_snap), format='hdf5',
+                                      timestamp=self.stars_code.model_time ,
+                                      compression=True, compression_opts=compression_level, close_file=True,
+                                      overwrite_file=True)
 
                 # After writing, update last snap
                 t_write = time.time() - t_write
