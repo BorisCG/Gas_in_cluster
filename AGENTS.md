@@ -70,7 +70,8 @@ Separate phase; never mix cleanup and documentation in one commit:
 Real problems, to be fixed or reported, never documented as working:
 
 - `Codes/Ph4_Gravity.py` imports `Analysis.tools.get_data`, which does not exist
-  (`core_center_vel` is defined in `Codes/Bridge/NewTiger.py`).
+  (`core_center_vel` is defined in `Codes/core_center_vel.py` and re-exported
+  by `Codes/Bridge/NewTiger.py`).
 - `Analysis/mesc_ebh_ncoll.py` and `Analysis/print_MMO.py` import
   `tools.statistic_sim`, which does not exist.
 - `Analysis/adaptive_tstep_plot.py` imports `tools.plot`, which does not exist.
@@ -86,7 +87,8 @@ extensions excluded from git.
 Do not rename or remove these without a repo-wide search:
 
 - `Analysis/directories_dict.py`: every `Model_*` dict (~17 importing files).
-- `Codes/Bridge/NewTiger.py`: `core_center_vel`.
+- `Codes/Bridge/NewTiger.py`: `core_center_vel` (re-exported from
+  `Codes/core_center_vel.py`).
 - `Analysis/print_state.py`: `get_data_from_stars_particles`.
 
 When documenting them, add: `# FROZEN: imported by <files>`.
