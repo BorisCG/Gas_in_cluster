@@ -3,10 +3,10 @@
 Python interface for the gas-star coupling kernels and the kick-drift-kick
 (KDK) bridge used by `Codes/Bridge/NewTiger.py`. It wraps the compiled
 cross-gravity kernels (CPU via `kick_f`, GPU via `kick_gpu.so`). Accretion is
-not part of the active bridge: `Bridge.py` does not import `Accretion.py` and
-`evolve_system` has no accretion arguments. The third-party Fortran/CUDA
-sources and compiled extensions are not part of this repository and are not
-documented here.
+not part of the active bridge: `Accretion.py` was removed from the repository,
+`Bridge.py` does not import it, and `evolve_system` has no accretion arguments.
+The third-party Fortran/CUDA sources and compiled extensions are not part of
+this repository and are not documented here.
 
 ## Public API
 

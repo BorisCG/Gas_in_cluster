@@ -40,7 +40,7 @@ Data flow: `Codes` -> HDF5 snapshots + CSV info -> `Analysis` -> tables/figures.
 - Do not install packages or modify the venv without asking.
 - Several modules depend on the working directory:
       Codes/         -> `from Gravity import Gravity`
-      Codes/Bridge/  -> `import Bridge`, `import kick_f`, `import Accretion`
+      Codes/Bridge/  -> `import Bridge`, `import kick_f`
       Analysis/      -> `import directories_dict`, `from tools...`, `from snapshot...`
 
 ## Rules for documentation work
@@ -79,8 +79,7 @@ Real problems, to be fixed or reported, never documented as working:
   not exist.
 - `Analysis/submit_save_lrad_10.py` is a bash script with a `.py` extension.
 
-`import kick_f` and `import Accretion_f` are expected: they are compiled
-extensions excluded from git.
+`import kick_f` is expected: it is a compiled extension excluded from git.
 
 ## Frozen symbols
 

@@ -200,7 +200,7 @@ are always written.
 ## Runtime checks (AMUSE 2023.4.1.dev0, Python 3.12)
 
 - Import works with the Python 3.12 compiled extensions and local `_HERE`
-  paths; no `/home/bcuevas` dependency remains in `Bridge.py`/`Accretion.py`.
+  paths; no `/home/bcuevas` dependency remains in `Bridge.py`.
 - `setup` and parameter persistence pass: Fi/PH4 flags stay unchanged after a
   KDK step, after `calculate_dt`, and through 46 restart cycles; absolute
   `begin_time`/`model_time` agree on every restart.
@@ -211,7 +211,8 @@ are always written.
   channels with matching directions. `test_bridge.py` passes (146 KDK steps,
   1 collision, energy breakdown as documented) and `test_bridge_sync.py`
   passes (direct synchronization cases and coupled `evolve_model`).
-- Accretion removed from the active bridge: `Bridge.evolve_system` takes
+- Accretion was removed from the active bridge and `Codes/Bridge/Accretion.py`
+  was deleted: `Bridge.evolve_system` takes
   `(starcode, gascode, stars, gas, four channels, eps, conv, dt, tnow, tend,
   mode)` and `NewTiger.evolve_model` passes no `gamma`/`mean_mwt`/accretion
   parameters. A KDK spy check recorded 146 calls, each with
@@ -284,9 +285,9 @@ are always written.
   and does not refresh `n_gas`/`n_stars` from loaded snapshots; `restart`
   assumes gas and star snapshots share the same timestamp. The accretion
   branch and its `gamma`/`mean_mwt`/`do_accretion`/`m_ini_sph`/`Cf_coup`
-  arguments were removed from `Bridge.evolve_system` and `NewTiger`;
-  `recalculate_tstep_gas`/`Cf_coup` remain defined in `Bridge.py` but are not
-  called by `evolve_system`.
+  arguments were removed from `Bridge.evolve_system` and `NewTiger`, and
+  `Codes/Bridge/Accretion.py` was deleted; `recalculate_tstep_gas`/`Cf_coup`
+  remain defined in `Bridge.py` but are not called by `evolve_system`.
 - `sync_codes` temporarily lowers and then restores the Fi timestep without a
   `try/finally`; if `gas_code.evolve_model` raised inside Case 1 the reduced
   timestep would remain. Residuals ≤ 1 % are logged as `Synchronized` with

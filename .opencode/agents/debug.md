@@ -47,7 +47,7 @@ never install packages. You report; someone else fixes.
 - Simulations use `/home/boris/amuse/amuse.sh <script> <args>`.
 - Working directory matters:
       Codes/         -> local imports `Gravity`, `gas_stars_plummer`
-      Codes/Bridge/  -> `import Bridge`, `import kick_f`, `import Accretion`
+      Codes/Bridge/  -> `import Bridge`, `import kick_f`
       Analysis/      -> `import directories_dict`, `from tools...`
 
 ## Checks, in this order. Stop at the first hard failure.
