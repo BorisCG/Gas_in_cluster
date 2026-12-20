@@ -1,3 +1,53 @@
+"""Snapshot access for gas and star simulations.
+
+This module reads the HDF5 particle snapshots written by the simulation codes
+in ``Codes/`` and exposes them as AMUSE particle sets. It also provides the
+conversion between simulation time and snapshot index, density-centre
+properties, and simple timescale estimates used by the analysis scripts.
+
+Inputs
+------
+A simulation directory containing ``stars_*`` and/or ``gas_*`` particle files.
+The directory path must end with ``/`` because paths are concatenated directly
+in the current implementation.
+
+Files read
+----------
+``stars_<N>``, ``gas_<N>``
+    Particle snapshots (no zero padding in ``N``).
+``sim_data/snapshot_info.csv``
+    Snapshot table used by :meth:`SnapshotReader.get_snapshot_index_at_time`.
+    It must contain ``N_Snap`` and either ``time_nbody_yr`` or
+    ``Time_nbody_yr``.
+
+Files written
+-------------
+``analysis/``
+    Empty directory created inside the simulation directory by
+    :class:`SnapshotReader`.
+
+Units
+-----
+Particle properties are AMUSE quantities. Mass and length scales passed to the
+constructor are AMUSE quantities; the N-body converter is built with
+``nbody_system.nbody_to_si(total_mass, r_scale)``. Methods that convert through
+the converter return quantities in SI units. Timescales are returned as AMUSE
+time quantities.
+
+Dependencies
+------------
+AMUSE (``read_set_from_file``, ``units``, ``constants``, ``nbody_system``),
+``numpy``, ``pandas`` and ``os``.
+
+Known limitations
+-----------------
+The path concatenation assumes a trailing slash. File ordering is based on
+filename length and assumes unpadded integer suffixes without unrelated files
+sharing the same prefix. :meth:`SnapshotReader.get_snapshot_index_at_time`
+requires the N-body time column and star snapshots, and selects the first
+snapshot strictly after the target time rather than an exact match.
+"""
+
 # Libraries for reading data
 from amuse.lab import read_set_from_file
 
@@ -9,29 +59,33 @@ import os
 
 
 def sort_files(directory_path, stars_prefix, gas_prefix):
-    '''
-    Sorts gas and star particle files from a directory into ordered lists.
+    """List and sort gas and star snapshot filenames in a directory.
 
-    The function filters files that start with the given prefixes, then sorts them
-    alphabetically and by filename length to ensure correct numerical ordering
-    (e.g., star_0, star_1, ..., star_10).
+    Files are filtered by prefix and then ordered first alphabetically and
+    then by filename length. This reproduces numerical snapshot ordering for
+    unpadded indices (for example ``stars_2`` before ``stars_10``).
 
-    Parameters:
+    Parameters
     ----------
     directory_path : str
         Path to the directory containing the snapshot files.
     stars_prefix : str
-        Prefix string that identifies star files (e.g., "stars_").
+        Prefix identifying star snapshot files, for example ``'stars_'``.
     gas_prefix : str
-        Prefix string that identifies gas files (e.g., "gas_").
+        Prefix identifying gas snapshot files, for example ``'gas_'``.
 
-    Returns:
+    Returns
     -------
-    tuple of (list, list)
-        A tuple containing two sorted lists:
-        - gas_files: Sorted list of gas snapshot filenames.
-        - stars_files: Sorted list of star snapshot filenames.
-    '''
+    gas_files : list of str
+        Gas snapshot filenames in the ordering described above.
+    stars_files : list of str
+        Star snapshot filenames in the ordering described above.
+
+    Notes
+    -----
+    The filter is a literal prefix check on every directory entry; it does not
+    verify that an entry is a regular file or that the suffix is numeric.
+    """
     # Get all files in the directory
     all_files = os.listdir(directory_path)
 
@@ -48,54 +102,79 @@ def sort_files(directory_path, stars_prefix, gas_prefix):
 
 #--------------------------------------- Class SnapshotReader ---------------------------------------#
 class SnapshotReader:
-    """
-    Main class for managing and reading snapshot data from simulations.
+    """Read and index gas and star snapshots for one simulation.
 
-    This class provides methods to access individual gas and star snapshots,
-    compute core properties, and retrieve snapshot indices based on simulation time.
+    The reader owns the sorted snapshot file lists, the N-body converter built
+    from the global mass and length scales, and the time-index lookup used by
+    the analysis scripts.
 
-    Attributes:
+    Parameters
     ----------
     path : str
-        Path to the directory containing snapshot files.
-    gas_filenames : list
-        Sorted list of gas snapshot filenames.
-    stars_filenames : list
-        Sorted list of star snapshot filenames.
+        Simulation directory path. It must end with ``/``.
+    stars_prefix : str
+        Prefix identifying star snapshot files, for example ``'stars_'``.
+    gas_prefix : str
+        Prefix identifying gas snapshot files, for example ``'gas_'``.
+    r_scale : amuse.units.quantity.Quantity
+        Virial radius scale used to build the N-body converter.
+    total_mass : amuse.units.quantity.Quantity
+        Total system mass used to build the N-body converter.
+
+    Attributes
+    ----------
+    path : str
+        Simulation directory path.
+    gas_filenames : list of str
+        Sorted gas snapshot filenames.
+    stars_filenames : list of str
+        Sorted star snapshot filenames.
     gas_prefix : str
         Prefix used to identify gas files.
     stars_prefix : str
         Prefix used to identify star files.
-    r_scale : Amuse quantity
-        Virial radius scale.
-    total_mass : Amuse quantity
-        Total mass of the system.
-    converter : nbody_system.nbody_to_si
-        Converter for N-body to SI units.
+    r_scale : amuse.units.quantity.Quantity
+        Virial radius scale, in length units.
+    total_mass : amuse.units.quantity.Quantity
+        Total system mass, in mass units.
+    converter : amuse.units.nbody_system.nbody_to_si
+        Converter between N-body and SI units built from ``total_mass`` and
+        ``r_scale``.
+
+    Notes
+    -----
+    The constructor creates an empty ``analysis/`` directory inside ``path``
+    as a side effect. The prefix order is positional: star prefix before gas
+    prefix, matching the existing callers throughout ``Analysis/``.
     """
 
     def __init__(self, path, stars_prefix, gas_prefix, r_scale, total_mass):
-        '''
-        Initializes the SnapshotReader with paths and simulation parameters.
+        """Initialize the reader and sort the available snapshot files.
 
-        Parameters:
+        Parameters
         ----------
         path : str
-            Path to the directory containing particle snapshot files.
+            Simulation directory containing the particle snapshot files. It
+            must end with ``/``.
         stars_prefix : str
-            Prefix string that identifies star files (e.g., "stars_").
+            Prefix identifying star snapshot files, for example ``'stars_'``.
         gas_prefix : str
-            Prefix string that identifies gas files (e.g., "gas_").
-        r_scale : Amuse quantity
+            Prefix identifying gas snapshot files, for example ``'gas_'``.
+        r_scale : amuse.units.quantity.Quantity
             Virial radius scale for unit conversion.
-        total_mass : Amuse quantity
-            Total mass of the system for unit conversion.
+        total_mass : amuse.units.quantity.Quantity
+            Total system mass for unit conversion.
 
-        Raises:
+        Raises
         ------
         ValueError
-            If both gas and star file lists are empty.
-        '''
+            If both the gas and star filename lists are empty.
+
+        Notes
+        -----
+        The analysis output directory is created immediately if it is not
+        already present in ``path``.
+        """
         self.path = path
         self.gas_filenames, self.stars_filenames = sort_files(
             self.path, stars_prefix, gas_prefix
@@ -116,19 +195,24 @@ class SnapshotReader:
 
     # Return stars particles of certain index
     def get_stars_snapshot(self, snapshot_index):
-        """
-        Retrieves the star particles snapshot at the specified index.
+        """Read one star snapshot.
 
-        Parameters:
+        Parameters
         ----------
         snapshot_index : int
-            The index of the desired stars snapshot in self.stars_filenames.
+            Index into ``stars_filenames``. Negative indices follow Python
+            sequence indexing and are used, for example, for the last snapshot.
 
-        Returns:
+        Returns
         -------
-        ParticleSet
-            The particle set corresponding to the star snapshot at the given index.
-            If the particles have an 'id' attribute, it is set as the particle index.
+        amuse.datamodel.particles.ParticleSet
+            Star particle set read from the snapshot. If the set has an ``id``
+            attribute, ``id`` is also assigned as the particle index.
+
+        Notes
+        -----
+        The snapshot is read in HDF5 format with ``compression_opts=7`` and
+        ``close_file=True``.
         """
         stars = read_set_from_file(
             self.path + self.stars_filenames[snapshot_index],
@@ -141,18 +225,24 @@ class SnapshotReader:
     
     # Return gas particles of certain index
     def get_gas_snapshot(self, snapshot_index):
-        """
-        Retrieves the gas particles snapshot at the specified index.
+        """Read one gas snapshot.
 
-        Parameters:
+        Parameters
         ----------
         snapshot_index : int
-            The index of the desired gas snapshot in self.gas_filenames.
+            Index into ``gas_filenames``. Negative indices follow Python
+            sequence indexing.
 
-        Returns:
+        Returns
         -------
-        ParticleSet
-            The particle set corresponding to the gas snapshot at the given index.
+        amuse.datamodel.particles.ParticleSet
+            Gas particle set read from the snapshot.
+
+        Notes
+        -----
+        The snapshot is read in HDF5 format with ``compression_opts=7`` and
+        ``close_file=True``. Unlike :meth:`get_stars_snapshot`, this method
+        does not reassign the particle index from ``id``.
         """
         gas = read_set_from_file(
             self.path + self.gas_filenames[snapshot_index],
@@ -163,27 +253,28 @@ class SnapshotReader:
 
     # density centre
     def compute_core_properties(self, particles, n_neighbors=7):
-        """
-        Computes the core center, core radius, and core density for a particle set.
+        """Compute the density centre, core radius and core density.
 
-        This method uses the density centre algorithm to find the densest region
-        of the particle distribution.
+        The calculation delegates to AMUSE's
+        ``densitycentre_coreradius_coredens`` method, using the reader's
+        N-body-to-SI converter and the requested neighbour count.
 
-        Parameters:
+        Parameters
         ----------
-        particles : ParticleSet
-            The AMUSE particle set to analyze.
+        particles : amuse.datamodel.particles.ParticleSet
+            Particle set to analyze.
         n_neighbors : int, optional
-            Number of neighbors to use for particle density calculation.
+            Number of neighbours used for the local density estimate.
             Default is 7.
 
-        Returns:
+        Returns
         -------
-        tuple
-            A tuple containing three quantities in SI units:
-            - core_center: The coordinates of the density center.
-            - core_radius: The characteristic radius of the core.
-            - core_density: The density at the core center.
+        core_center : amuse.units.quantity.Quantity
+            Density-centre coordinates converted to SI length units.
+        core_radius : amuse.units.quantity.Quantity
+            Characteristic core radius converted to SI length units.
+        core_density : amuse.units.quantity.Quantity
+            Density at the core centre converted to SI units.
         """
         center, core_radius, core_density = particles.densitycentre_coreradius_coredens(
             self.converter, n_neighbors
@@ -194,22 +285,33 @@ class SnapshotReader:
 
     # Index at time
     def get_snapshot_index_at_time(self, target_time):
-        """
-        Finds the snapshot index corresponding to a given simulation time.
+        """Find the first snapshot strictly after a target time.
 
-        Parameters:
+        Parameters
         ----------
-        target_time : Amuse quantity
-            The target simulation time in SI units (e.g., units.yr).
+        target_time : amuse.units.quantity.Quantity
+            Target simulation time; any AMUSE time unit is accepted.
 
-        Returns:
+        Returns
         -------
         int
-            The index of the snapshot closest to or just after the target time.
+            Snapshot number selected from ``N_Snap``, or the last available
+            star snapshot index when the selected number exceeds the star
+            filename list.
 
-        Prints:
-        ------
-        The selected snapshot index and its corresponding time in years.
+        Notes
+        -----
+        The lookup reads ``sim_data/snapshot_info.csv`` and converts
+        ``target_time`` to years. It accepts either ``time_nbody_yr`` or
+        ``Time_nbody_yr`` as the time column. If no snapshot is later than
+        the target, the row with the maximum snapshot number is selected.
+        When the selected index is beyond the available star files, the last
+        star file is used and its timestamp is read back. The selected index
+        and time are printed to stdout.
+
+        The implementation assumes ``N_Snap`` values correspond to the
+        zero-based positions used to index ``stars_filenames`` and that star
+        snapshots are available.
         """
         # Convert target time to years for comparison
         target_time_yr = target_time.value_in(units.yr)
@@ -243,16 +345,24 @@ class SnapshotReader:
         return snapshot_index
 
     def collisional_timescale(self):
-        """
-        Computes the collisional timescale for the stellar system.
+        """Estimate the stellar collisional timescale.
 
-        This method uses the initial stellar properties (minimum mass and radius)
-        assuming equal-mass stars at the beginning of the simulation.
+        The estimate uses the minimum stellar mass and radius from the initial
+        star snapshot, assuming equal-mass stars at the beginning of the
+        simulation, together with the global mass, radius and an order-of-
+        magnitude velocity dispersion.
 
-        Returns:
+        Returns
         -------
-        Amuse quantity
-            The collisional timescale in SI units.
+        amuse.units.quantity.Quantity
+            Collisional timescale. The result carries AMUSE time units.
+
+        Notes
+        -----
+        The calculation follows the implementation below: a mean free path is
+        obtained from the number density and a cross section that includes a
+        gravitational-focusing term scaled to ``100 km/s``. The minimum mass
+        and minimum radius are taken independently from snapshot 0.
         """
         # Velocity dispersion estimate
         velocity_dispersion = (constants.G * self.total_mass / self.r_scale).sqrt()
@@ -273,30 +383,35 @@ class SnapshotReader:
         return mean_free_path / velocity_dispersion
 
     def crossing_timescale(self):
-        """
-        Computes the dynamical crossing timescale of the system.
+        """Compute the dynamical crossing timescale.
 
-        The crossing time is the characteristic time for a star to traverse
-        the system's virial radius.
+        The crossing time is defined here as
+        ``sqrt(r_scale**3 / (G * total_mass))``.
 
-        Returns:
+        Returns
         -------
-        Amuse quantity
-            The crossing timescale in SI units.
+        amuse.units.quantity.Quantity
+            Crossing timescale in AMUSE time units (SI after AMUSE unit
+            evaluation).
         """
         return (self.r_scale ** 3 / (constants.G * self.total_mass)).sqrt()
 
     def relaxation_timescale(self):
-        """
-        Computes the two-body relaxation timescale for the stellar system.
+        """Estimate the two-body relaxation timescale of the stellar system.
 
-        This is the time over which stellar orbits are significantly altered
-        by gravitational encounters.
+        The number of stars is estimated from the total mass and the minimum
+        mass in the initial star snapshot, then combined with
+        :meth:`crossing_timescale`.
 
-        Returns:
+        Returns
         -------
-        Amuse quantity
-            The relaxation timescale in SI units.
+        amuse.units.quantity.Quantity
+            Two-body relaxation timescale in AMUSE time units.
+
+        Notes
+        -----
+        The implementation uses ``0.1 * N * t_cross / ln(N)`` with
+        ``N = int(total_mass / min_mass_snapshot_0)``.
         """
         # Estimate number of stars from initial snapshot
         star_mass = self.get_stars_snapshot(0).mass.min()
