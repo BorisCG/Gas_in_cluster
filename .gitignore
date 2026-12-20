@@ -20,6 +20,14 @@ dist/
 compile_out.txt
 compile_err.txt
 
+# Local Bridge compilation script with cluster-specific information
+Codes/Bridge/compile.sh
+
+# Agent instructions, skills and local opencode configuration
+AGENTS.md
+.opencode/
+opencode.jsonc
+
 # Sistema
 .DS_Store
 .idea/
