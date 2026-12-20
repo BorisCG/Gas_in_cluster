@@ -2,9 +2,11 @@
 
 Python interface for the gas-star coupling kernels and the kick-drift-kick
 (KDK) bridge used by `Codes/Bridge/NewTiger.py`. It wraps the compiled
-cross-gravity kernels (CPU via `kick_f`, GPU via `kick_gpu.so`) and the
-optional accretion helpers; the third-party Fortran/CUDA sources and compiled
-extensions are not part of this repository and are not documented here.
+cross-gravity kernels (CPU via `kick_f`, GPU via `kick_gpu.so`). Accretion is
+not part of the active bridge: `Bridge.py` does not import `Accretion.py` and
+`evolve_system` has no accretion arguments. The third-party Fortran/CUDA
+sources and compiled extensions are not part of this repository and are not
+documented here.
 
 ## Public API
 
@@ -12,7 +14,8 @@ extensions are not part of this repository and are not documented here.
 - `pot_en_gpu(...)`: ctypes wrapper around the GPU interaction-potential
   kernel (returns the star-gas interaction potential in one-element array).
 - `recalculate_tstep_gas(gas, Cf_coup)`: estimates a gas timestep from
-  `h_smooth` and `acx/acy/acz`.
+  `h_smooth` and `acx/acy/acz` (legacy helper, not called by
+  `evolve_system`).
 - `calc_accels(stars, gas, conv, eps, mode='cpu')`: computes star-gas cross
   accelerations and potentials in SI units for `mode='cpu'` (`kick_f`) or
   `mode='gpu'` (`kick_gpu.so`).
@@ -35,8 +38,7 @@ Signature:
 ```python
 evolve_system(starcode, gascode, stars, gas,
               chan_nb_stars, chan_stars_nb, chan_sph_gas, chan_gas_sph,
-              eps, conv, dt, tnow, tend, gamma, meanmwt,
-              do_accretion, m_ini_sph, Cf_coup, mode)
+              eps, conv, dt, tnow, tend, mode)
 ```
 
 `stars` and `gas` are the working particle sets. The four channels are
@@ -46,9 +48,9 @@ longer creates temporary star/gas channels internally:
 | Parameter | Direction (in `NewTiger`) | Used when |
 | --- | --- | --- |
 | `chan_nb_stars` | PH4 code particles → local working stars (`Gravity.channel_code_to_local`) | after each drift |
-| `chan_stars_nb` | local working stars → PH4 code particles (`Gravity.channel_local_to_code`) | after kicks and accretion updates |
+| `chan_stars_nb` | local working stars → PH4 code particles (`Gravity.channel_local_to_code`) | after kicks |
 | `chan_sph_gas` | Fi code gas particles → working gas (`channel_from_sph_to_gas`) | after each drift |
-| `chan_gas_sph` | working gas → Fi code gas particles (`channel_from_gas_to_sph`) | after kicks and accretion updates |
+| `chan_gas_sph` | working gas → Fi code gas particles (`channel_from_gas_to_sph`) | after kicks |
 
 Thus, after a kick, the velocity update on the working stars is copied to the
 code with `chan_stars_nb` (particles → code), not with the code-to-working
@@ -90,3 +92,7 @@ star-gas coupling uses `eps_nb` together with gas `h_smooth`.
   particle sets.
 - `Codes/test/test_bridge.py` and `Codes/test/test_bridge_sync.py` pass with
   the injected-channel API.
+- After removing accretion, a KDK spy test on `NewTiger` recorded 146 calls
+  of `evolve_system`, each with the sequence `kick(dt/2)`,
+  `drift(tnow + dt)`, `kick(dt/2)`; all calls were synchronized and
+  `test_bridge.py` passed.

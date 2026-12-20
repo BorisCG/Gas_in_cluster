@@ -9,8 +9,8 @@ Notes
 -----
 - The compiled sources and extensions in ``Codes/Bridge`` are third-party
   code, not part of this repository; only this Python interface is
-  documented. ``kick_f`` and ``Accretion_f`` are f2py extensions built for the
-  active Python; ``kick_gpu.so`` is loaded with ``ctypes``.
+  documented. ``kick_f`` is an f2py extension built for the active Python;
+  ``kick_gpu.so`` is loaded with ``ctypes``.
 - Quantities are AMUSE ``Quantity``/``Particle`` channels. Conversions to and
   from n-body units use the ``nbody_system`` converter passed by the caller.
 - ``evolve_system`` receives the four star/gas code-to-working and
@@ -27,7 +27,6 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(_HERE)
 
 import kick_f
-import Accretion
 import ctypes
 from ctypes import *
 import os
@@ -55,7 +54,8 @@ __kick_gpu = get_kick_gpu()
 # convenient python wrapper for __kick_gpu
 # it does all the job with types conversion
 # from python ones to C++ ones
-def kick_gpu(nstar, ngas, mstar, xstar, ystar, zstar, eps, mgas, xgas, ygas, zgas, hgas, axstar, aystar, azstar, potstar, axgas, aygas, azgas, potgas):
+def kick_gpu(nstar, ngas, mstar, xstar, ystar, zstar, eps, mgas, xgas, ygas, zgas, hgas, axstar, aystar, azstar, 
+             potstar, axgas, aygas, azgas, potgas):
     """Call the GPU ctypes kernel with ``float64`` numpy arrays.
 
     Parameters
@@ -95,7 +95,8 @@ def kick_gpu(nstar, ngas, mstar, xstar, ystar, zstar, eps, mgas, xgas, ygas, zga
     ptg_p = potgas.ctypes.data_as(POINTER(c_double))
 
 
-    __kick_gpu(nstar, ngas, ms_p, xs_p, ys_p, zs_p, eps, mg_p, xg_p, yg_p, zg_p, hg_p, axs_p, ays_p, azs_p, pts_p, axg_p, ayg_p, azg_p, ptg_p)
+    __kick_gpu(nstar, ngas, ms_p, xs_p, ys_p, zs_p, eps, mg_p, xg_p, yg_p, zg_p, hg_p, axs_p, ays_p, azs_p, 
+               pts_p, axg_p, ayg_p, azg_p, ptg_p)
 
 
 # extract cuda_sum function pointer in the shared object cuda_sum.so
@@ -401,7 +402,7 @@ def drift_codes(codes,tend,use_threading=False):
 
 
 def evolve_system(starcode,gascode,stars,gas,chan_nb_stars,chan_stars_nb,chan_sph_gas,chan_gas_sph,
-                  eps,conv,dt,tnow,tend,gamma,meanmwt,do_accretion,m_ini_sph,Cf_coup,mode):
+                  eps,conv,dt,tnow,tend,mode):
     """Advance the coupled system by one kick-drift-kick bridge step.
 
     Parameters
@@ -417,7 +418,7 @@ def evolve_system(starcode,gascode,stars,gas,chan_nb_stars,chan_stars_nb,chan_sp
     chan_stars_nb : Channel
         Channel copying particle attributes from the working ``stars`` set
         into the star code particle set (for ``Gravity``,
-        ``channel_local_to_code``). Used after kicks and accretion updates.
+        ``channel_local_to_code``). Used after kicks.
     chan_sph_gas : Channel
         Channel copying particle attributes from ``gascode.gas_particles``
         into the working ``gas`` set (for ``NewTiger``,
@@ -425,7 +426,7 @@ def evolve_system(starcode,gascode,stars,gas,chan_nb_stars,chan_stars_nb,chan_sp
     chan_gas_sph : Channel
         Channel copying particle attributes from the working ``gas`` set
         into ``gascode.gas_particles`` (for ``NewTiger``,
-        ``channel_from_gas_to_sph``). Used after kicks and accretion updates.
+        ``channel_from_gas_to_sph``). Used after kicks.
     eps : Quantity
         Coupling softening length.
     conv : nbody_system.nbody_to_si
@@ -434,16 +435,6 @@ def evolve_system(starcode,gascode,stars,gas,chan_nb_stars,chan_stars_nb,chan_sp
         Bridge timestep.
     tnow, tend : Quantity
         Absolute start and end times of the step (``tend = tnow + dt``).
-    gamma : float
-        Adiabatic index for the optional accretion feedback.
-    meanmwt : Quantity
-        Mean molecular weight for the optional feedback.
-    do_accretion : bool
-        Enable the optional accretion modules (``NewTiger`` passes False).
-    m_ini_sph : Quantity
-        Initial mean gas particle mass used by accretion.
-    Cf_coup : float
-        Coupling factor passed to the gas timestep recalculation.
     mode : str
         Bridge kernel mode, ``'cpu'`` or ``'gpu'``.
 
@@ -460,8 +451,8 @@ def evolve_system(starcode,gascode,stars,gas,chan_nb_stars,chan_stars_nb,chan_sp
     The four channels are supplied by the caller and define the copy
     directions: ``chan_nb_stars`` and ``chan_sph_gas`` read the code state
     into the working sets after the drift, while ``chan_stars_nb`` and
-    ``chan_gas_sph`` write the kicked working velocities (and accretion
-    updates) back into the codes. The working sets are mutated in place.
+    ``chan_gas_sph`` write the kicked working velocities back into the codes.
+    The working sets are mutated in place.
     In the collision branch a temporary channel is still built to copy
     merged-particle attributes from ``starcode.nbody_particles`` to ``stars``.
     """
@@ -480,52 +471,16 @@ def evolve_system(starcode,gascode,stars,gas,chan_nb_stars,chan_stars_nb,chan_sp
             tkick+=time.time()-t1
 
             first=False
-            #### Also do here the angular momentum feedback....
-            if do_accretion:
-                stars,gas=Accretion.ang_mom_feed(stars,gas,gascode.model_time+0.5*dt, gamma_ad=gamma,meanmwt=meanmwt)
 
         else:
             t1=time.time()
             kick_particles(gas,stars,eps,dt,conv,mode=mode)
             tkick+=time.time()-t1
 
-            #### Also do here the angular momentum feedback....
-            if do_accretion:
-                stars,gas=Accretion.ang_mom_feed(stars,gas,gascode.model_time+dt, gamma_ad=gamma,meanmwt=meanmwt)
-
-        #Before the Drift, perform a full accretion-step....
-        #------------Perform the accretion step.....................................................................................................
-        if do_accretion:
-            t1=time.time()
-            try:
-                gas=recalculate_tstep_gas(gas,Cf_coup)
-            except:
-                chan_sph_gas.copy_attributes(['tstep'])
-
-            stars,gas,accreted=Accretion.protostellar_accretion(stars,gas,gascode.model_time+dt,gamma_ad=gamma,meanmwt=meanmwt, mini_sph=m_ini_sph, M_neigh=50*m_ini_sph, m_int_cte=True)
-            chan_gas_sph.copy_attributes(['vx','vy','vz','mass'])
-            chan_stars_nb.copy_attributes(['x','y','z','vx','vy','vz','mass','radius'])
-            gas_to_remove=gas[gas.mass<=(0.0|units.MSun)]
-            gas_removed=len(gas_to_remove)
-            if len(gas_to_remove)>0:
-                gas.remove_particles(gas_to_remove)
-                gas.synchronize_to(gascode.gas_particles)
-                print('Mgas=',gas.mass.sum().in_(units.MSun),
-                      'Mstars=',stars.mass.sum().in_(units.MSun),
-                      'total=',gas.mass.sum().in_(units.MSun)+stars.mass.sum().in_(units.MSun))
-                print('Accretion finished after',time.time()-t1,'s, accreted mass=',accreted,
-                      ' / ',gas_removed,'sph particles removed / mass in stars=',stars.mass.sum().in_(units.MSun),
-                      '/ sph particles in the simulation=',len(gas),'/ particles in sph=',len(gascode.gas_particles),
-                      ' / proto_stars in sim and code=',len(stars),'/',len(starcode.particles),'/ mass in stars=',
-                      stars.mass.sum().in_(units.MSun),'M_tot=',(gas.mass.sum()+stars.mass.sum()).in_(units.MSun))
-                if len(gascode.gas_particles)!=len(gas):
-                    print('Problema con número de partículas código y set...')
-                    os.system('touch STOP')
-        else:
-            t1=time.time()
-            chan_stars_nb.copy_attributes(['vx','vy','vz'])
-            chan_gas_sph.copy_attributes(['vx','vy','vz'])
-            tcopy+=time.time()-t1
+        t1=time.time()
+        chan_stars_nb.copy_attributes(['vx','vy','vz'])
+        chan_gas_sph.copy_attributes(['vx','vy','vz'])
+        tcopy+=time.time()-t1
 
         t1=time.time()
         drift_codes([starcode,gascode],tnow+dt,use_threading=False)
@@ -551,7 +506,6 @@ def evolve_system(starcode,gascode,stars,gas,chan_nb_stars,chan_stars_nb,chan_sp
         if len(stars)>len(starcode.nbody_particles): #In case a collision occurred.... synchronize the particle sets.....
             starcode.nbody_particles.synchronize_to(stars)
             chan_to_strs=starcode.nbody_particles.new_channel_to(stars)
-            #chan_to_strs.copy_attributes(['x','y','z','vx','vy','vz','mass','radius','stage','track','Lx','Ly','Lz', 'r_interact','accretion_rate','mdot_crit','stage','track','index','lowacc_time','tkh','dt_acc'])
             chan_to_strs.copy_attributes(['x','y','z','vx','vy','vz','mass','radius','index'])
 
         #Now kick for a half-step
@@ -559,19 +513,11 @@ def evolve_system(starcode,gascode,stars,gas,chan_nb_stars,chan_stars_nb,chan_sp
         kick_particles(gas,stars,eps,0.5*dt,conv,mode=mode)
         tkick+=time.time()-t1
 
-        #### Also do here the angular momentum feedback....
-        if do_accretion:
-            stars,gas=Accretion.ang_mom_feed(stars,gas,gascode.model_time+0.5*dt, gamma_ad=gamma,meanmwt=meanmwt)
-
-            t1=time.time()
-            chan_stars_nb.copy_attributes(['vx','vy','vz','Lx','Ly','Lz'])
-            chan_gas_sph.copy_attributes(['vx','vy','vz'])
-            tcopy+=time.time()-t1
-        else:
-            t1=time.time()
-            chan_stars_nb.copy_attributes(['vx','vy','vz'])
-            chan_gas_sph.copy_attributes(['vx','vy','vz'])
-            tcopy+=time.time()-t1
+        #### Copy the velocity update from the kick
+        t1=time.time()
+        chan_stars_nb.copy_attributes(['vx','vy','vz'])
+        chan_gas_sph.copy_attributes(['vx','vy','vz'])
+        tcopy+=time.time()-t1
     else:
         pass
     t_tot=time.time() - t_tot
