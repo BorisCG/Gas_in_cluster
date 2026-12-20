@@ -67,15 +67,17 @@ All outputs go under ``<path>`` (must end with ``/``) in append mode:
   ``sim_data/collision_energy_loss.csv``: written by ``Gravity``.
 
 Dependencies: ``Codes/Gravity.py``, ``Codes/gas_stars_plummer.py``,
-``Codes/Bridge/Bridge.py`` and its compiled extensions (``kick_f``,
-``Accretion_f``, ``kick_gpu.so``; third-party, not in the repository). Local
-imports require the repository root and ``Codes/Bridge`` on ``sys.path``.
+``Codes/core_center_vel.py``, ``Codes/Bridge/Bridge.py`` and its compiled
+extensions (``kick_f``, ``Accretion_f``, ``kick_gpu.so``; third-party, not in
+the repository). Local imports require the repository root and
+``Codes/Bridge`` on ``sys.path``.
 """
 
 ###--- Libraries to be used ---###
 
 from Codes.Gravity import Gravity
 from Codes.gas_stars_plummer import initialize_gas_stars_plummer
+from Codes.core_center_vel import core_center_vel
 import Bridge
 
 from amuse.datamodel import Particles,particles
@@ -88,7 +90,6 @@ from amuse.io import write_set_to_file, read_set_from_file
 import os,time
 import numpy as np
 from pandas import read_csv
-from scipy.spatial import cKDTree
 
 def truncate(num, decimals=4):
     """Truncate a float toward zero to the given number of decimals.
@@ -130,88 +131,11 @@ def adjust_timestep(dt_ini, dt_wanted):
     dt_new = dt_ini * (2.**x)
     return dt_new
 
-
-def n_nearest_distance_fast(x, y, z, k=7):
-    """Compute each particle's distance to its k-th nearest neighbour.
-
-    Uses a ``scipy.spatial.cKDTree`` for fast neighbour queries.
-
-    Parameters
-    ----------
-    x, y, z : array_like
-        Particle coordinates; any consistent length unit.
-    k : int, optional
-        Neighbour order (self excluded). Defaults to 7.
-
-    Returns
-    -------
-    ndarray
-        Distance to the k-th nearest neighbour for each particle.
-
-    Notes
-    -----
-    The tree is queried for ``k + 1`` neighbours because the first result is
-    the particle itself at distance zero; column ``k`` is the k-th other
-    particle.
-    """
-    # Crear array de posiciones [N, 3]
-    positions = np.column_stack([x, y, z])
-
-    # Construir KDTree
-    tree = cKDTree(positions)
-
-    # Consultar k+1 vecinos más cercanos (incluyéndose a sí mismo)
-    distances, _ = tree.query(positions, k=k + 1)
-
-    # La distancia a sí misma es siempre 0 (primera columna)
-    # Tomar la k-ésima distancia real (columna k)
-    n_distances = distances[:, k]
-
-    return n_distances
-
-def core_center_vel(x, y, z, vx, vy, vz, mass, k=6):
-    """Compute density-weighted core position and velocity from arrays.
-
-    Parameters
-    ----------
-    x, y, z : array_like
-        Particle positions in a common length unit.
-    vx, vy, vz : array_like
-        Particle velocities in a common velocity unit.
-    mass : array_like
-        Particle masses in a common mass unit.
-    k : int, optional
-        Neighbour order used for the inverse-cube weights. Defaults to 6.
-
-    Returns
-    -------
-    tuple of ndarray
-        ``(core_center, core_vel)``: each is a length-3 numeric array in the
-        units of the input coordinates and velocities.
-
-    Notes
-    -----
-    Positions are weighted by ``1 / d_k**3`` where ``d_k`` is the distance to
-    the k-th nearest neighbour; velocities are weighted by mass times the
-    same factor. This makes distant particles contribute negligibly, keeping
-    the core frame stable when a star is ejected.
-    """
-    n_nneighbour_distance = n_nearest_distance_fast(x, y, z, k=k)
-    core_center = np.array([0., 0., 0.])
-    core_vel = np.array([0., 0., 0.])
-    r3_inv = 1 / (n_nneighbour_distance ** 3)
-
-    core_center[0] = (x*r3_inv).sum() / r3_inv.sum()
-    core_center[1] = (y*r3_inv).sum() / r3_inv.sum()
-    core_center[2] = (z*r3_inv).sum() / r3_inv.sum()
-    
-    core_vel[0] = (vx*mass*r3_inv).sum() / (mass*r3_inv).sum()
-    core_vel[1] = (vy*mass*r3_inv).sum() / (mass*r3_inv).sum()
-    core_vel[2] = (vz*mass*r3_inv).sum() / (mass*r3_inv).sum()
-    return core_center, core_vel
-
 def core_center_corevel(particles, k = 6):
     """Compute the density-weighted core position and velocity of a set.
+
+    Wrapper around ``Codes.core_center_vel.core_center_vel`` that converts the
+    AMUSE particle channels to SI arrays and passes ``k`` as ``k_neighbors``.
 
     Parameters
     ----------
@@ -234,7 +158,7 @@ def core_center_corevel(particles, k = 6):
                                        particles.vy.value_in(units.m*units.s**-1),
                                        particles.vz.value_in(units.m*units.s**-1),
                                        particles.mass.value_in(units.kg),
-                                       k=k)
+                                       k_neighbors=k)
 
     center_in_units = particles.position[0]
     center_in_units[0] = center[0] | units.m

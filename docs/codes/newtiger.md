@@ -17,10 +17,13 @@ bridge timestep and writes snapshots/logs. Fi integrates with the bridge
 timestep; PH4 uses its own block-timestep scheme.
 
 Dependencies: `Codes/Gravity.py`, `Codes/gas_stars_plummer.py`,
-`Codes/Bridge/Bridge.py` and its compiled extensions (`kick_f`, `Accretion_f`,
-`kick_gpu.so`; third-party, not in the repository). `NewTiger` is run as a
-script (`main` + `new_option_parser`); no other Python module imports it.
-Local imports require the repository root and `Codes/Bridge` on `sys.path`.
+`Codes/core_center_vel.py`, `Codes/Bridge/Bridge.py` and its compiled
+extensions (`kick_f`, `Accretion_f`, `kick_gpu.so`; third-party, not in the
+repository). `NewTiger` is run as a script (`main` + `new_option_parser`); no
+other Python module imports it. The driver imports `core_center_vel` from
+`Codes.core_center_vel` and exposes the module-level name
+`NewTiger.core_center_vel` for compatibility. Local imports require the
+repository root and `Codes/Bridge` on `sys.path`.
 
 ## Time convention
 
@@ -138,7 +141,9 @@ previous)`, monotone (intentional: the cluster expands by relaxation; an
 ejected star eventually reaches 10 current virial radii without significantly
 affecting its closest neighbour).
 
-Core frame: `core_center_corevel(bounded, k=min(7, len(bounded)-1))`. The
+Core frame: `core_center_corevel(bounded, k=min(7, len(bounded)-1))`, a
+wrapper around `Codes/core_center_vel.py:core_center_vel` that converts the
+AMUSE channels to SI arrays and passes `k` as `k_neighbors`. The
 density-weighted center/velocity uses inverse-cube k-th-neighbour weights so
 that distant escaping stars cannot drag the core. A candidate outside the box
 must have positive total specific energy in that core frame:
@@ -233,6 +238,10 @@ are always written.
   `k=4`, `k=3` and the early return respectively; no `NaN`, no particle
   position/velocity was modified, and the forced escaper was flagged and
   logged with a well-formed CSV row.
+- After removing the duplicate local `core_center_vel` definition:
+  `NewTiger.core_center_vel` is the function from
+  `Codes.core_center_vel`; `core_center_corevel` matches the direct call on
+  test particles; `test_bridge.py` passes (146 KDK steps, 1 collision).
 
 ## Known limitations
 
