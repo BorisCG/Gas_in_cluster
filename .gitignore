@@ -20,6 +20,9 @@ dist/
 compile_out.txt
 compile_err.txt
 
+# Local Bridge compilation script with cluster-specific information
+Codes/Bridge/compile.sh
+
 # Sistema
 .DS_Store
 .idea/
