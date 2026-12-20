@@ -34,9 +34,9 @@ channels are ``channel_from_sph_to_gas`` (Fi particles to the working gas)
 and ``channel_from_gas_to_sph`` (working gas to Fi particles). All four are
 passed to ``Bridge.evolve_system``. After each drift the code-to-working
 channels (``chan_nb_stars``, ``channel_from_sph_to_gas``) update the working
-sets from the codes; after each kick or accretion step the working-to-code
-channels (``chan_stars_nb``, ``channel_from_gas_to_sph``) write the updated
-velocities back to the codes.
+sets from the codes; after each kick the working-to-code channels
+(``chan_stars_nb``, ``channel_from_gas_to_sph``) write the updated velocities
+back to the codes.
 
 Escape criterion
 ----------------
@@ -68,9 +68,9 @@ All outputs go under ``<path>`` (must end with ``/``) in append mode:
 
 Dependencies: ``Codes/Gravity.py``, ``Codes/gas_stars_plummer.py``,
 ``Codes/core_center_vel.py``, ``Codes/Bridge/Bridge.py`` and its compiled
-extensions (``kick_f``, ``Accretion_f``, ``kick_gpu.so``; third-party, not in
-the repository). Local imports require the repository root and
-``Codes/Bridge`` on ``sys.path``.
+extensions (``kick_f``, ``kick_gpu.so``; third-party, not in the repository).
+Local imports require the repository root and ``Codes/Bridge`` on
+``sys.path``.
 """
 
 ###--- Libraries to be used ---###
@@ -277,7 +277,6 @@ class NewBridgeGasStars:
         self.path = path_write                 # Path for writing (and reading) simulation files
         self.time_simulation = 0 | units.yr    # Time of simulation (epoche)
         self.mode = mode                       # Mode for Bridge ('cpu' or 'gpu')
-        self.mean_mwt = 2.23 | units.amu       # Mean molecular weight (assumes 75% mass in H and 25% mass in He_4)
         self.eps_nb = eps_nb                   # Smoothing length for the Nbody-SPH coupling
         self.status = 'None'                   # Status of the code: None, Restarted, Initialized
         
@@ -355,8 +354,7 @@ class NewBridgeGasStars:
         """Channel copying the local working stars into PH4 particles.
 
         Returns ``stars_code.channel_local_to_code`` (local to code), or
-        ``None`` before ``stars_code`` exists. Used after kicks and
-        accretion updates.
+        ``None`` before ``stars_code`` exists. Used after kicks.
         """
         if getattr(self, 'stars_code', None) is None:
             return None
@@ -1194,7 +1192,6 @@ class NewBridgeGasStars:
         initial_time = time.time() # used for checking time after each loop
         t_now = self.time_simulation # actual simulation time (usefully if system is restarted)
         t_evolve = self.time_simulation + dt_snapshot # Time for the next snapshot
-        m_sph_ini = self.gas_particles.mass.mean() # mass of sph particles
 
         # --- Some other parameters
         iterations = 0  # Variable for checking restart, by comparing with max_iter.
@@ -1272,15 +1269,14 @@ class NewBridgeGasStars:
                 print('Manual stop of the simulation...', flush = True);break      
       
             
-            # ---- evolve the model for 1 step----------------------------(after every KDK step, check ejections, then perform accretion)
+            # ---- evolve the model for 1 step----------------------------(after every KDK step, check ejections)
             in_sync, kdk_times = Bridge.evolve_system(starcode=self.stars_code, gascode=self.gas_code, 
                                                       stars=self.particles,gas=self.gas_particles,
                                                       chan_nb_stars=self.chan_nb_stars,chan_stars_nb=self.chan_stars_nb,
                                                       chan_sph_gas=self.channel_from_sph_to_gas,chan_gas_sph=self.channel_from_gas_to_sph,
                                                       eps=self.eps_nb, conv=self.converter, dt=self.gas_code.parameters.timestep, 
                                                       tnow=t_now, tend=t_now + self.gas_code.parameters.timestep,
-                                                      gamma=self.gamma, meanmwt=self.mean_mwt, do_accretion=False, 
-                                                      m_ini_sph=m_sph_ini, Cf_coup=self.f_coup, mode=self.mode)
+                                                      mode=self.mode)
             
             t_now = min(self.gas_code.model_time, self.stars_code.model_time)
             self.time_simulation = t_now
@@ -1353,7 +1349,7 @@ class NewBridgeGasStars:
                 t_write = time.time()-t_write
                 actions+=' writing snap |'
             
-            # ---- Print some runtime information after every full bridge+accretion step (KDK)
+            # ---- Print some runtime information after every full bridge step (KDK)
             t_pot = time.time()
             e_pot=Bridge.potential_energy(self.stars_code,self.gas_code,self.eps_nb,self.converter,mode=self.mode)
             e_th=self.gas_code.thermal_energy
@@ -1517,7 +1513,7 @@ def new_option_parser():
                       help="Epsilon for nbody and bridge [%default]")
     result.add_option("--tstep_param",
                       dest="gas_tstep", type="float", default = 1,
-                      help="timestep (KDK+accretion) = gas_tstep/2**tstep_param [%default]")
+                      help="timestep (KDK) = gas_tstep/2**tstep_param [%default]")
     result.add_option("--tend", unit=units.Myr,
                       dest="t_end", type="float", default = 1.|units.Myr,
                       help="End time [%default]")

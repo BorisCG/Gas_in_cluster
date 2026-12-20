@@ -18,9 +18,9 @@ timestep; PH4 uses its own block-timestep scheme.
 
 Dependencies: `Codes/Gravity.py`, `Codes/gas_stars_plummer.py`,
 `Codes/core_center_vel.py`, `Codes/Bridge/Bridge.py` and its compiled
-extensions (`kick_f`, `Accretion_f`, `kick_gpu.so`; third-party, not in the
-repository). `NewTiger` is run as a script (`main` + `new_option_parser`); no
-other Python module imports it. The driver imports `core_center_vel` from
+extensions (`kick_f`, `kick_gpu.so`; third-party, not in the repository).
+`NewTiger` is run as a script (`main` + `new_option_parser`); no other Python
+module imports it. The driver imports `core_center_vel` from
 `Codes.core_center_vel` and exposes the module-level name
 `NewTiger.core_center_vel` for compatibility. Local imports require the
 repository root and `Codes/Bridge` on `sys.path`.
@@ -71,11 +71,11 @@ the local working stars) and `chan_stars_nb` returns
 `channel_from_sph_to_gas` (Fi to working gas) and
 `channel_from_gas_to_sph` (working gas to Fi). All four are passed explicitly
 to `Bridge.evolve_system`. After each drift it uses the code-to-working
-channels (`chan_nb_stars`, `channel_from_sph_to_gas`); after each kick or
-accretion step it uses the working-to-code channels (`chan_stars_nb`,
-`channel_from_gas_to_sph`). `Bridge.evolve_system` no longer creates
-temporary star/gas channels per call (only the collision branch still builds
-a temporary channel to copy merged-particle attributes).
+channels (`chan_nb_stars`, `channel_from_sph_to_gas`); after each kick it uses
+the working-to-code channels (`chan_stars_nb`, `channel_from_gas_to_sph`).
+`Bridge.evolve_system` no longer creates temporary star/gas channels per call
+(only the collision branch still builds a temporary channel to copy
+merged-particle attributes).
 
 Parameter persistence was verified at setup, after one KDK step, after
 `calculate_dt`, and across many `restart_codes` cycles: Fi flags/`gamma` and
@@ -211,6 +211,11 @@ are always written.
   channels with matching directions. `test_bridge.py` passes (146 KDK steps,
   1 collision, energy breakdown as documented) and `test_bridge_sync.py`
   passes (direct synchronization cases and coupled `evolve_model`).
+- Accretion removed from the active bridge: `Bridge.evolve_system` takes
+  `(starcode, gascode, stars, gas, four channels, eps, conv, dt, tnow, tend,
+  mode)` and `NewTiger.evolve_model` passes no `gamma`/`mean_mwt`/accretion
+  parameters. A KDK spy check recorded 146 calls, each with
+  `kick(dt/2) -> drift(tnow+dt) -> kick(dt/2)`; `test_bridge.py` passes.
 - GPU bridge smoke test works (RTX 2060 SUPER): 78 GPU kicks, 0 CPU fallback;
   `mode='gpu'` also survives `max_iter` restarts and preserves absolute time.
   The GPU and CPU kernels are intentionally different implementations (the
@@ -277,8 +282,11 @@ are always written.
   specific energies `Epot`/`Ek`.
 - `restart_codes` overwrites `dt_ini_gas` via `initialize_codes(gas_tstep_param=0)`
   and does not refresh `n_gas`/`n_stars` from loaded snapshots; `restart`
-  assumes gas and star snapshots share the same timestamp. Accretion
-  (`do_accretion=False`) and `recalculate_tstep_gas`/`Cf_coup` are inactive.
+  assumes gas and star snapshots share the same timestamp. The accretion
+  branch and its `gamma`/`mean_mwt`/`do_accretion`/`m_ini_sph`/`Cf_coup`
+  arguments were removed from `Bridge.evolve_system` and `NewTiger`;
+  `recalculate_tstep_gas`/`Cf_coup` remain defined in `Bridge.py` but are not
+  called by `evolve_system`.
 - `sync_codes` temporarily lowers and then restores the Fi timestep without a
   `try/finally`; if `gas_code.evolve_model` raised inside Case 1 the reduced
   timestep would remain. Residuals ≤ 1 % are logged as `Synchronized` with
