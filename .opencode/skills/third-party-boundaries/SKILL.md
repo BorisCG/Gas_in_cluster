@@ -19,7 +19,7 @@ granted. They are excluded from the repository by `Codes/Bridge/.gitignore`.
 ## What may be documented
 
 - The Python interface that calls them: `Bridge.kick_gpu`, `Bridge.pot_en_gpu`,
-  `Bridge.get_kick_gpu`, `Bridge.get_pot_en_gpu`, and the `Accretion` wrapper.
+  `Bridge.get_kick_gpu`, `Bridge.get_pot_en_gpu`.
   Document signatures, array shapes, units and return values as they appear in
   the Python code.
 - Their role in the coupling: a GPU implementation of the gravity kick and
