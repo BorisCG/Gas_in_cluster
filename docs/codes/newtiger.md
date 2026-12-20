@@ -60,10 +60,19 @@ Time is absolute throughout the simulation:
 The stellar code attributes (`potential_in_code`, `timestep`) and `escaped`
 live on the local set; `NewTiger.particles` is a property returning
 `stars_code.nbody_particles` once the code exists (and the initial set before
-that). The channels used are Gravity's `channel_code_to_local` /
-`channel_local_to_code` and the two gas channels
-`channel_from_sph_to_gas` / `channel_from_gas_to_sph`; `Bridge.evolve_system`
-creates its own temporary channels per call.
+that). The stellar channels are exposed as properties on the driver:
+`chan_nb_stars` returns `stars_code.channel_code_to_local` (PH4 particles to
+the local working stars) and `chan_stars_nb` returns
+`stars_code.channel_local_to_code` (local working stars to PH4); both are
+`None` before `stars_code` exists. The gas channels are
+`channel_from_sph_to_gas` (Fi to working gas) and
+`channel_from_gas_to_sph` (working gas to Fi). All four are passed explicitly
+to `Bridge.evolve_system`. After each drift it uses the code-to-working
+channels (`chan_nb_stars`, `channel_from_sph_to_gas`); after each kick or
+accretion step it uses the working-to-code channels (`chan_stars_nb`,
+`channel_from_gas_to_sph`). `Bridge.evolve_system` no longer creates
+temporary star/gas channels per call (only the collision branch still builds
+a temporary channel to copy merged-particle attributes).
 
 Parameter persistence was verified at setup, after one KDK step, after
 `calculate_dt`, and across many `restart_codes` cycles: Fi flags/`gamma` and
@@ -190,6 +199,13 @@ are always written.
 - `setup` and parameter persistence pass: Fi/PH4 flags stay unchanged after a
   KDK step, after `calculate_dt`, and through 46 restart cycles; absolute
   `begin_time`/`model_time` agree on every restart.
+- Injected-channel bridge runtime check: `chan_nb_stars` and
+  `chan_stars_nb` point to `Gravity.channel_code_to_local` and
+  `channel_local_to_code` (verified by channel `from_particles` /
+  `to_particles`), and `Bridge.evolve_system` receives the four intended
+  channels with matching directions. `test_bridge.py` passes (146 KDK steps,
+  1 collision, energy breakdown as documented) and `test_bridge_sync.py`
+  passes (direct synchronization cases and coupled `evolve_model`).
 - GPU bridge smoke test works (RTX 2060 SUPER): 78 GPU kicks, 0 CPU fallback;
   `mode='gpu'` also survives `max_iter` restarts and preserves absolute time.
   The GPU and CPU kernels are intentionally different implementations (the

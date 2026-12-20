@@ -24,6 +24,20 @@ applies ``set_time(t_start)`` after committing particles. ``calculate_dt``
 adjusts the bridge timestep from the gas free-fall time and Courant-like
 gas/star crossing times, quantized to powers of two of the n-body time unit.
 
+Coupling channels
+-----------------
+The stellar channels are exposed as properties on the driver:
+``chan_nb_stars`` is ``stars_code.channel_code_to_local`` (PH4 particles to
+the local working stars) and ``chan_stars_nb`` is
+``stars_code.channel_local_to_code`` (local working stars to PH4). The gas
+channels are ``channel_from_sph_to_gas`` (Fi particles to the working gas)
+and ``channel_from_gas_to_sph`` (working gas to Fi particles). All four are
+passed to ``Bridge.evolve_system``. After each drift the code-to-working
+channels (``chan_nb_stars``, ``channel_from_sph_to_gas``) update the working
+sets from the codes; after each kick or accretion step the working-to-code
+channels (``chan_stars_nb``, ``channel_from_gas_to_sph``) write the updated
+velocities back to the codes.
+
 Escape criterion
 ----------------
 ``check_escaping`` flags a star when it is outside a growing boundary
@@ -254,6 +268,12 @@ class NewBridgeGasStars:
     particles : Particles
         Property: the initial star set before setup creates the code, then
         ``stars_code.nbody_particles`` (the local copy inside ``Gravity``).
+    chan_nb_stars : Channel or None
+        Property: ``stars_code.channel_code_to_local`` (PH4 particles to the
+        local working stars) once ``stars_code`` exists, else ``None``.
+    chan_stars_nb : Channel or None
+        Property: ``stars_code.channel_local_to_code`` (local working stars to
+        PH4 particles) once ``stars_code`` exists, else ``None``.
     gas_code : Fi
         AMUSE SPH code instance.
     stars_code : Gravity
@@ -394,6 +414,29 @@ class NewBridgeGasStars:
     @particles.setter
     def particles(self, value):
         self._initial_particles = value
+
+    @property
+    def chan_nb_stars(self):
+        """Channel copying PH4 particles into the local working stars.
+
+        Returns ``stars_code.channel_code_to_local`` (code to local), or
+        ``None`` before ``stars_code`` exists. Used after the bridge drift.
+        """
+        if getattr(self, 'stars_code', None) is None:
+            return None
+        return self.stars_code.channel_code_to_local
+    
+    @property
+    def chan_stars_nb(self):
+        """Channel copying the local working stars into PH4 particles.
+
+        Returns ``stars_code.channel_local_to_code`` (local to code), or
+        ``None`` before ``stars_code`` exists. Used after kicks and
+        accretion updates.
+        """
+        if getattr(self, 'stars_code', None) is None:
+            return None
+        return self.stars_code.channel_local_to_code
 
     def setup(self, mode_nbody = 'cpu', n_workers_nbody = 8, gas_tstep_param = 0):
         """Initialize particles and codes and build working channels.
@@ -1185,7 +1228,9 @@ class NewBridgeGasStars:
         The main loop runs while ``t_now < t_end``:
         restart codes when ``iterations >= max_iter`` (absolute time kept);
         stop on a ``STOP`` file in the working directory;
-        ``Bridge.evolve_system`` performs kick-drift-kick;
+        ``Bridge.evolve_system`` performs kick-drift-kick using the star
+        channels ``chan_nb_stars``/``chan_stars_nb`` and gas channels
+        ``channel_from_sph_to_gas``/``channel_from_gas_to_sph``;
         append ``kdk_info.csv`` (end-of-step time ``t_now``) and copy the gas
         channel; set ``t_now = min(gas_time, stars_time)``; if ``not in_sync``
         call ``sync_codes`` and refresh ``t_now`` from the synchronized models,
@@ -1304,10 +1349,14 @@ class NewBridgeGasStars:
       
             
             # ---- evolve the model for 1 step----------------------------(after every KDK step, check ejections, then perform accretion)
-            in_sync, kdk_times = Bridge.evolve_system(self.stars_code, self.gas_code, self.particles,
-                                                      self.gas_particles, self.eps_nb, self.converter,
-                                                      self.gas_code.parameters.timestep, t_now, t_now + self.gas_code.parameters.timestep,
-                                                      self.gamma, self.mean_mwt, False, m_sph_ini, self.f_coup, mode=self.mode)
+            in_sync, kdk_times = Bridge.evolve_system(starcode=self.stars_code, gascode=self.gas_code, 
+                                                      stars=self.particles,gas=self.gas_particles,
+                                                      chan_nb_stars=self.chan_nb_stars,chan_stars_nb=self.chan_stars_nb,
+                                                      chan_sph_gas=self.channel_from_sph_to_gas,chan_gas_sph=self.channel_from_gas_to_sph,
+                                                      eps=self.eps_nb, conv=self.converter, dt=self.gas_code.parameters.timestep, 
+                                                      tnow=t_now, tend=t_now + self.gas_code.parameters.timestep,
+                                                      gamma=self.gamma, meanmwt=self.mean_mwt, do_accretion=False, 
+                                                      m_ini_sph=m_sph_ini, Cf_coup=self.f_coup, mode=self.mode)
             
             t_now = min(self.gas_code.model_time, self.stars_code.model_time)
             self.time_simulation = t_now

@@ -13,6 +13,8 @@ Notes
   active Python; ``kick_gpu.so`` is loaded with ``ctypes``.
 - Quantities are AMUSE ``Quantity``/``Particle`` channels. Conversions to and
   from n-body units use the ``nbody_system`` converter passed by the caller.
+- ``evolve_system`` receives the four star/gas code-to-working and
+  working-to-code channels as arguments; it does not create them internally.
 - ``mode='cpu'`` and ``mode='gpu'`` select the compiled kernel; they are not
   guaranteed to implement identical force kernels (see ``docs/codes/newtiger.md``).
 """
@@ -398,8 +400,8 @@ def drift_codes(codes,tend,use_threading=False):
     return
 
 
-def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,gamma,meanmwt,
-                  do_accretion,m_ini_sph,Cf_coup,mode):
+def evolve_system(starcode,gascode,stars,gas,chan_nb_stars,chan_stars_nb,chan_sph_gas,chan_gas_sph,
+                  eps,conv,dt,tnow,tend,gamma,meanmwt,do_accretion,m_ini_sph,Cf_coup,mode):
     """Advance the coupled system by one kick-drift-kick bridge step.
 
     Parameters
@@ -408,6 +410,22 @@ def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,gamma,meanmwt
         Wrapped star and gas codes.
     stars, gas : Particles
         Working particle sets passed to the kicks and drift channels.
+    chan_nb_stars : Channel
+        Channel copying particle attributes from the star code particle set
+        into the working ``stars`` set (for ``Gravity``,
+        ``channel_code_to_local``). Used after the drift.
+    chan_stars_nb : Channel
+        Channel copying particle attributes from the working ``stars`` set
+        into the star code particle set (for ``Gravity``,
+        ``channel_local_to_code``). Used after kicks and accretion updates.
+    chan_sph_gas : Channel
+        Channel copying particle attributes from ``gascode.gas_particles``
+        into the working ``gas`` set (for ``NewTiger``,
+        ``channel_from_sph_to_gas``). Used after the drift.
+    chan_gas_sph : Channel
+        Channel copying particle attributes from the working ``gas`` set
+        into ``gascode.gas_particles`` (for ``NewTiger``,
+        ``channel_from_gas_to_sph``). Used after kicks and accretion updates.
     eps : Quantity
         Coupling softening length.
     conv : nbody_system.nbody_to_si
@@ -439,8 +457,13 @@ def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,gamma,meanmwt
 
     Notes
     -----
-    Channels between the code particle sets and the working sets are created
-    at each call; the working sets are mutated in place.
+    The four channels are supplied by the caller and define the copy
+    directions: ``chan_nb_stars`` and ``chan_sph_gas`` read the code state
+    into the working sets after the drift, while ``chan_stars_nb`` and
+    ``chan_gas_sph`` write the kicked working velocities (and accretion
+    updates) back into the codes. The working sets are mutated in place.
+    In the collision branch a temporary channel is still built to copy
+    merged-particle attributes from ``starcode.nbody_particles`` to ``stars``.
     """
     t_tot=time.time()
     tkick=0
@@ -449,13 +472,6 @@ def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,gamma,meanmwt
 
     first=True
     in_sync=True
-
-    chan_nbody_stars=starcode.particles.new_channel_to(stars)
-    chan_stars_nbody=stars.new_channel_to(starcode.particles)
-    chan_stars_nbody_particles=stars.new_channel_to(starcode.nbody_particles)
-
-    chan_sph_gas=gascode.gas_particles.new_channel_to(gas)
-    chan_gas_sph=gas.new_channel_to(gascode.gas_particles)
 
     while tnow<tend:
         if first:
@@ -487,9 +503,8 @@ def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,gamma,meanmwt
                 chan_sph_gas.copy_attributes(['tstep'])
 
             stars,gas,accreted=Accretion.protostellar_accretion(stars,gas,gascode.model_time+dt,gamma_ad=gamma,meanmwt=meanmwt, mini_sph=m_ini_sph, M_neigh=50*m_ini_sph, m_int_cte=True)
-            chan_stars_nbody.copy_attributes(['x','y','z','vx','vy','vz','mass','radius'])
             chan_gas_sph.copy_attributes(['vx','vy','vz','mass'])
-            chan_stars_nbody_particles.copy_attributes(['x','y','z','vx','vy','vz','mass','radius','Lx','Ly','Lz','dt_acc','accretion_rate','lowacc_time', 'track','stage','luminosity','mdot_crit','tkh','r_interact'])
+            chan_stars_nb.copy_attributes(['x','y','z','vx','vy','vz','mass','radius'])
             gas_to_remove=gas[gas.mass<=(0.0|units.MSun)]
             gas_removed=len(gas_to_remove)
             if len(gas_to_remove)>0:
@@ -508,7 +523,7 @@ def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,gamma,meanmwt
                     os.system('touch STOP')
         else:
             t1=time.time()
-            chan_stars_nbody.copy_attributes(['vx','vy','vz'])
+            chan_stars_nb.copy_attributes(['vx','vy','vz'])
             chan_gas_sph.copy_attributes(['vx','vy','vz'])
             tcopy+=time.time()-t1
 
@@ -524,7 +539,7 @@ def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,gamma,meanmwt
         tdrift+=time.time()-t1
 
         t1=time.time()
-        chan_nbody_stars.copy_attributes(['x','y','z','vx','vy','vz'])
+        chan_nb_stars.copy_attributes(['x','y','z','vx','vy','vz'])
         chan_sph_gas.copy_attributes(['x','y','z','vx','vy','vz','u','mass','h_smooth','density', 'du_dt'])
         tcopy+=time.time()-t1
 
@@ -549,13 +564,12 @@ def evolve_system(starcode,gascode,stars,gas,eps,conv,dt,tnow,tend,gamma,meanmwt
             stars,gas=Accretion.ang_mom_feed(stars,gas,gascode.model_time+0.5*dt, gamma_ad=gamma,meanmwt=meanmwt)
 
             t1=time.time()
-            chan_stars_nbody.copy_attributes(['vx','vy','vz'])
-            chan_stars_nbody_particles.copy_attributes(['vx','vy','vz','Lx','Ly','Lz'])
+            chan_stars_nb.copy_attributes(['vx','vy','vz','Lx','Ly','Lz'])
             chan_gas_sph.copy_attributes(['vx','vy','vz'])
             tcopy+=time.time()-t1
         else:
             t1=time.time()
-            chan_stars_nbody.copy_attributes(['vx','vy','vz'])
+            chan_stars_nb.copy_attributes(['vx','vy','vz'])
             chan_gas_sph.copy_attributes(['vx','vy','vz'])
             tcopy+=time.time()-t1
     else:
