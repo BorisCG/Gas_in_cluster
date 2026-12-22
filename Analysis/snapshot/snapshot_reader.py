@@ -2,8 +2,8 @@
 
 This module reads the HDF5 particle snapshots written by the simulation codes
 in ``Codes/`` and exposes them as AMUSE particle sets. It also provides the
-conversion between simulation time and snapshot index, density-centre
-properties, and simple timescale estimates used by the analysis scripts.
+conversion between simulation time and snapshot index and density-centre
+properties used by the analysis scripts.
 
 Inputs
 ------
@@ -22,30 +22,27 @@ Files read
 
 Files written
 -------------
-``analysis/``
-    Empty directory created inside the simulation directory by
-    :class:`SnapshotReader`.
+None. The module only reads simulation files.
 
 Units
 -----
 Particle properties are AMUSE quantities. Mass and length scales passed to the
 constructor are AMUSE quantities; the N-body converter is built with
 ``nbody_system.nbody_to_si(total_mass, r_scale)``. Methods that convert through
-the converter return quantities in SI units. Timescales are returned as AMUSE
-time quantities.
+the converter return quantities in SI units.
 
 Dependencies
 ------------
-AMUSE (``read_set_from_file``, ``units``, ``constants``, ``nbody_system``),
-``numpy``, ``pandas`` and ``os``.
+AMUSE (``read_set_from_file``, ``units``, ``nbody_system``), ``numpy``,
+``pandas`` and ``os``. ``constants`` is still imported by the module but is
+not currently used.
 
 Known limitations
 -----------------
 The path concatenation assumes a trailing slash. File ordering is based on
 filename length and assumes unpadded integer suffixes without unrelated files
 sharing the same prefix. :meth:`SnapshotReader.get_snapshot_index_at_time`
-requires the N-body time column and star snapshots, and selects the first
-snapshot strictly after the target time rather than an exact match.
+requires the N-body time column and star snapshots.
 """
 
 # Libraries for reading data
@@ -143,9 +140,9 @@ class SnapshotReader:
 
     Notes
     -----
-    The constructor creates an empty ``analysis/`` directory inside ``path``
-    as a side effect. The prefix order is positional: star prefix before gas
-    prefix, matching the existing callers throughout ``Analysis/``.
+    The constructor only reads the directory listing and builds the filename
+    lists. The prefix order is positional: star prefix before gas prefix,
+    matching the existing callers throughout ``Analysis/``.
     """
 
     def __init__(self, path, stars_prefix, gas_prefix, r_scale, total_mass):
@@ -170,10 +167,6 @@ class SnapshotReader:
         ValueError
             If both the gas and star filename lists are empty.
 
-        Notes
-        -----
-        The analysis output directory is created immediately if it is not
-        already present in ``path``.
         """
         self.path = path
         self.gas_filenames, self.stars_filenames = sort_files(
@@ -188,10 +181,6 @@ class SnapshotReader:
             raise ValueError('Gas and Stars particles lists are both empty')
 
         self.converter = nbody_system.nbody_to_si(total_mass, r_scale)
-
-        # Create analysis output directory if it doesn't exist
-        if 'analysis' not in os.listdir(self.path):
-            os.mkdir(self.path + 'analysis')
 
     # Return stars particles of certain index
     def get_stars_snapshot(self, snapshot_index):
@@ -285,7 +274,7 @@ class SnapshotReader:
 
     # Index at time
     def get_snapshot_index_at_time(self, target_time):
-        """Find the first snapshot strictly after a target time.
+        """Find the first snapshot at or after a target time.
 
         Parameters
         ----------
@@ -303,11 +292,13 @@ class SnapshotReader:
         -----
         The lookup reads ``sim_data/snapshot_info.csv`` and converts
         ``target_time`` to years. It accepts either ``time_nbody_yr`` or
-        ``Time_nbody_yr`` as the time column. If no snapshot is later than
-        the target, the row with the maximum snapshot number is selected.
-        When the selected index is beyond the available star files, the last
-        star file is used and its timestamp is read back. The selected index
-        and time are printed to stdout.
+        ``Time_nbody_yr`` as the time column. It selects the first snapshot
+        with ``snapshot_time >= target_time``, so an exact time match returns
+        that snapshot. If no snapshot is at or after the target, the row with
+        the maximum snapshot number is selected. When the selected index is
+        beyond the available star files, the last star file is used and its
+        timestamp is read back. The selected index and time are printed to
+        stdout.
 
         The implementation assumes ``N_Snap`` values correspond to the
         zero-based positions used to index ``stars_filenames`` and that star
@@ -326,8 +317,8 @@ class SnapshotReader:
         else:
             snapshot_times_yr = snapshot_data['Time_nbody_yr'].to_numpy()
 
-        # Find snapshot just after target time
-        mask = snapshot_times_yr > target_time_yr
+        # Find the first snapshot at or after the target time
+        mask = snapshot_times_yr >= target_time_yr
         if mask.sum() == 0:
             snapshot_index = np.max(snapshot_numbers)
             snapshot_time_yr = np.max(snapshot_times_yr)
@@ -343,79 +334,3 @@ class SnapshotReader:
         print(f'index {snapshot_index} | time snapshot {snapshot_time_yr} yr')
 
         return snapshot_index
-
-    def collisional_timescale(self):
-        """Estimate the stellar collisional timescale.
-
-        The estimate uses the minimum stellar mass and radius from the initial
-        star snapshot, assuming equal-mass stars at the beginning of the
-        simulation, together with the global mass, radius and an order-of-
-        magnitude velocity dispersion.
-
-        Returns
-        -------
-        amuse.units.quantity.Quantity
-            Collisional timescale. The result carries AMUSE time units.
-
-        Notes
-        -----
-        The calculation follows the implementation below: a mean free path is
-        obtained from the number density and a cross section that includes a
-        gravitational-focusing term scaled to ``100 km/s``. The minimum mass
-        and minimum radius are taken independently from snapshot 0.
-        """
-        # Velocity dispersion estimate
-        velocity_dispersion = (constants.G * self.total_mass / self.r_scale).sqrt()
-
-        # Initial stellar properties (pre-collision values)
-        star_mass = self.get_stars_snapshot(0).mass.min()
-        star_radius = self.get_stars_snapshot(0).radius.min()
-
-        # Number density
-        number_density = (3 * self.total_mass / star_mass) / (4 * np.pi * self.r_scale ** 3)
-
-        # Mean free path calculation with gravitational focusing
-        theta = 9.54 * (star_mass * (1 | units.RSun) / ((1 | units.MSun) * star_radius)) * \
-                ((100 | units.km * units.s ** -1) / velocity_dispersion) ** 2
-        cross_section = 16 * np.sqrt(np.pi) * (star_radius ** 2) * (1 + theta)
-        mean_free_path = 1 / (number_density * cross_section)
-
-        return mean_free_path / velocity_dispersion
-
-    def crossing_timescale(self):
-        """Compute the dynamical crossing timescale.
-
-        The crossing time is defined here as
-        ``sqrt(r_scale**3 / (G * total_mass))``.
-
-        Returns
-        -------
-        amuse.units.quantity.Quantity
-            Crossing timescale in AMUSE time units (SI after AMUSE unit
-            evaluation).
-        """
-        return (self.r_scale ** 3 / (constants.G * self.total_mass)).sqrt()
-
-    def relaxation_timescale(self):
-        """Estimate the two-body relaxation timescale of the stellar system.
-
-        The number of stars is estimated from the total mass and the minimum
-        mass in the initial star snapshot, then combined with
-        :meth:`crossing_timescale`.
-
-        Returns
-        -------
-        amuse.units.quantity.Quantity
-            Two-body relaxation timescale in AMUSE time units.
-
-        Notes
-        -----
-        The implementation uses ``0.1 * N * t_cross / ln(N)`` with
-        ``N = int(total_mass / min_mass_snapshot_0)``.
-        """
-        # Estimate number of stars from initial snapshot
-        star_mass = self.get_stars_snapshot(0).mass.min()
-        number_of_stars = int(self.total_mass / star_mass)
-
-        crossing_time = self.crossing_timescale()
-        return 0.1 * number_of_stars * crossing_time / np.log(number_of_stars)

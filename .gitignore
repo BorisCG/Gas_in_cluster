@@ -23,6 +23,9 @@ compile_err.txt
 # Local Bridge compilation script with cluster-specific information
 Codes/Bridge/compile.sh
 
+# Local simulation test data
+Simulation/
+
 # Sistema
 .DS_Store
 .idea/
