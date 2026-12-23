@@ -2,7 +2,7 @@ import numpy as np
 from amuse.units import units
 
 from snapshot.snapshot_reader import SnapshotReader
-from tools.core_density import compute_density_center
+from Analysis.tools.density_center import compute_density_center
 
 
 def radial_profile(particles, quantity, n_particles=10, use_center_of_mass=False):

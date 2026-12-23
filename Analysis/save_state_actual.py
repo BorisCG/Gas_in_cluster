@@ -6,7 +6,7 @@ import sys
 sys.path.append('/home/bcuevas/Analysis/')
 
 from tools.mass_info import store_mass_info_from_simulation
-from tools.bh_formation_mass_criteria import compute_critical_mass, compute_relaxation_mass, compute_velocity_dispersion
+from Analysis.tools.mass_scales import compute_critical_mass, compute_relaxation_mass, compute_velocity_dispersion
 from snapshot.snapshot_reader import SnapshotReader
 
 import directories_dict as dd

@@ -4,7 +4,7 @@ from amuse.io import write_set_to_file
 
 import numpy as np
 
-from tools.bh_formation_mass_criteria import compute_model_statistics
+from Analysis.tools.mass_scales import compute_model_statistics
 
 import directories_dict as dd
 

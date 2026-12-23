@@ -4,7 +4,7 @@ from amuse.io import read_set_from_file, write_set_to_file
 import numpy as np
 
 from snapshot.snapshot_reader import SnapshotReader as snap
-from tools.core_density import compute_density_center_with_velocity
+from Analysis.tools.density_center import compute_density_center_with_velocity
 import time
 from multiprocessing import Pool, cpu_count
 import os

@@ -4,7 +4,7 @@ from amuse.units import units
 
 import sys
 sys.path.append('/home/bcuevas/Analysis/')
-from tools.bh_formation_mass_criteria import compute_model_statistics
+from Analysis.tools.mass_scales import compute_model_statistics
 
 import directories_dict as dd
 
