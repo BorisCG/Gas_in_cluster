@@ -17,7 +17,7 @@ from amuse.units import units
 import argparse
 
 from tools.lagrangian_radius import parallel_lagrangian_radii
-from tools.mass_info import parallel_mass_info
+from Analysis.tools.mass_evolution import parallel_mass_info
 
 
 def store_lagrangian_radii_info(model_name, save_path='', mass_fractions=np.array([0.1, 0.5, 0.9]),

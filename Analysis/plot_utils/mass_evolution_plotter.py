@@ -5,7 +5,7 @@ import pandas as pd
 import numpy as np
 from matplotlib.lines import Line2D
 
-from tools.mass_info import get_collision_statistics, get_collision_history
+from Analysis.tools.mass_evolution import get_collision_statistics, get_collision_history
 
 
 def _extract_mass_evolution_data(save_directory):

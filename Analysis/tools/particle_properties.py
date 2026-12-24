@@ -74,6 +74,24 @@ def get_black_hole_mass(star_particles):
     bound_stars = star_particles[star_particles.escaped == False]
     return bound_stars.mass.max()
 
+def get_NSC_mass(star_particles):
+    """Return the mass of the bound stars excluding the massive object.
+
+    Parameters
+    ----------
+    star_particles : amuse.datamodel.particles.ParticleSet
+        Star particles with ``mass`` and ``escaped`` attributes.
+
+    Returns
+    -------
+    amuse.units.quantity.Quantity
+        Total mass of particles with ``escaped == False`` minus the maximum
+        mass among them, in the mass units of the particle set. This is the
+        nuclear star cluster mass estimate.
+    """
+    bound_stars = star_particles[star_particles.escaped == False]
+    return bound_stars.total_mass() - bound_stars.mass.max()
+
 
 def get_escaped_mass(star_particles):
     """Return the total mass of escaped particles.
@@ -91,3 +109,38 @@ def get_escaped_mass(star_particles):
     """
     escaped_stars = star_particles[star_particles.escaped == True]
     return escaped_stars.total_mass()
+
+def extract_mass_components(star_particles):
+    """Extract total, cluster, escaped and massive-object masses.
+
+    Parameters
+    ----------
+    star_particles : amuse.datamodel.particles.ParticleSet
+        Star particles with ``mass`` and ``escaped`` attributes.
+
+    Returns
+    -------
+    total_mass : amuse.units.quantity.Quantity
+        Total mass of all stars.
+    nsc_mass : amuse.units.quantity.Quantity
+        Mass of bound stars minus the maximum bound-particle mass.
+    cmo_mass : amuse.units.quantity.Quantity
+        Total mass of bound stars (``escaped == False``).
+    escaped_mass : amuse.units.quantity.Quantity
+        Total mass of escaped stars (``escaped == True``).
+    black_hole_mass : amuse.units.quantity.Quantity
+        Maximum mass among bound stars, treated as the BH candidate.
+
+    Notes
+    -----
+    All masses carry the mass units of the input particle set. This function
+    delegates to :func:`get_black_hole_mass`, :func:`get_NSC_mass` and
+    :func:`get_escaped_mass`.
+    """
+    total_mass = star_particles.total_mass()
+    cmo_mass = star_particles[star_particles.escaped == False].total_mass()
+    escaped_mass = get_escaped_mass(star_particles)
+    black_hole_mass = get_black_hole_mass(star_particles)
+    nsc_mass = get_NSC_mass(star_particles)
+
+    return total_mass, nsc_mass, cmo_mass, escaped_mass, black_hole_mass

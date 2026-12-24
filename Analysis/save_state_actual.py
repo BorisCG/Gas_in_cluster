@@ -5,7 +5,7 @@ from amuse.io import write_set_to_file
 import sys
 sys.path.append('/home/bcuevas/Analysis/')
 
-from tools.mass_info import store_mass_info_from_simulation
+from Analysis.tools.mass_evolution import store_mass_info_from_simulation
 from Analysis.tools.mass_scales import compute_critical_mass, compute_relaxation_mass, compute_velocity_dispersion
 from snapshot.snapshot_reader import SnapshotReader
 
