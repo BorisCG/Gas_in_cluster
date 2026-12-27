@@ -46,9 +46,11 @@ never install packages. You report; someone else fixes.
 - Static checks and imports use `/home/boris/Amuse-env/bin/python`.
 - Simulations use `/home/boris/amuse/amuse.sh <script> <args>`.
 - Working directory matters:
-      Codes/         -> local imports `Gravity`, `gas_stars_plummer`
-      Codes/Bridge/  -> `import Bridge`, `import kick_f`
-      Analysis/      -> `import directories_dict`, `from tools...`
+      Codes/            -> local imports `Gravity`, `gas_stars_plummer`, `core_center_vel`
+      Codes/Bridge/     -> `import Bridge`, `import kick_f`
+      repository root   -> `from Codes...` (tests; NewTiger also needs Codes/Bridge)
+      Analysis/         -> `from tools...`, `from snapshot...`, `from plot_utils...`
+      Analysis/legacy/  -> legacy drivers import `directories_dict` and stale `tools.*`
 
 ## Checks, in this order. Stop at the first hard failure.
 
@@ -59,8 +61,10 @@ never install packages. You report; someone else fixes.
 3. Import safety, before any `import`:
    Check whether the module has top-level executable statements (calls,
    prints, assignments that call functions) outside `if __name__`.
-   Only 14 of 52 files have a `__main__` guard. `Analysis/print_state.py`
-   writes CSV files for several models at import time.
+   Active `Analysis/` modules under `tools/`, `plot_utils/`, and `snapshot/`
+   are libraries and should be safe to import. Historical scripts under
+   `Analysis/legacy/` may execute at import time; for example,
+   `legacy/print_state.py` writes CSV files for several models at import time.
    If the module has top-level execution, do NOT import it: report it and
    rely on step 1.
 4. Import, only for libraries (`Analysis/tools`, `Analysis/plot_utils`,

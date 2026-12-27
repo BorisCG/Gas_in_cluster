@@ -40,7 +40,7 @@ the object. Say so in the docstring (see `docstring-conventions`).
 - Column names are part of the `Codes`-`Analysis` contract. Do not rename them,
   even to fix `N_Snap` / `N_snap`. See `output-schema`.
 - Snapshot files: `gas_<N>`, `stars_<N>`, no padding.
-- Directories in `directories_dict` end with `/`.
+- Directories in `Analysis/legacy/directories_dict.py` end with `/`.
 
 ## Plot labels
 

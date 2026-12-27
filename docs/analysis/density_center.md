@@ -39,9 +39,11 @@ in its output particle set.
 
 ## Known issues and limitations
 
-- `correct_escaped.py` still imports the previous function name
-  `compute_density_center_with_velocity`. The current function is named
-  `compute_density_center_velocity`. Other old references have been updated.
+- `Analysis/legacy/correct_escaped.py` still imports the previous function
+  name `compute_density_center_with_velocity`. The current function is named
+  `compute_density_center_velocity`. The legacy script was moved to
+  `Analysis/legacy/` and was not repaired; other old references have been
+  updated.
 - The function assumes at least `k_neighbors + 1` particles so that the
   requested neighbour column exists; it does not validate this condition.
 - In unit-aware mode the velocity array is initialized in `km/s`, so the

@@ -50,14 +50,15 @@ def _normalize_snapshot_indices(snapshot_reader, snapshot_indices):
     -------
     numpy.ndarray
         One-dimensional integer array with negative indices translated to
-        positive positions. No bounds validation is performed here.
+        positive positions, duplicates removed and sorted in ascending order.
+        No bounds validation is performed here.
     """
     num_snapshots = len(snapshot_reader.stars_filenames)
     if snapshot_indices is None:
         return np.arange(num_snapshots, dtype=int)
 
     indices = np.asarray(snapshot_indices, dtype=int)
-    return np.where(indices < 0, num_snapshots + indices, indices)
+    return np.unique(np.where(indices < 0, num_snapshots + indices, indices))
 
 
 def _apply_analysis_at_index(args):

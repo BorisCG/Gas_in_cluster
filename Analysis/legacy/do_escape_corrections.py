@@ -1,4 +1,4 @@
-from correct_escaped import *
+from Analysis.legacy.correct_escaped import *
 
 # Uso modificado:
 stars_sample = 'stars_'

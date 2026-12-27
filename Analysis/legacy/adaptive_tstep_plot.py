@@ -5,8 +5,6 @@ import matplotlib.cm as cm
 import sys
 import numpy as np
 
-sys.path.append('/home/bcuevas/Analysis/')
-
 from tools.lagrangian_radius import  snap_lagrad
 from tools.plot import plot_tstep
 

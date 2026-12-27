@@ -20,9 +20,11 @@ Data flow: `Codes` -> HDF5 snapshots + CSV info -> `Analysis` -> tables/figures.
 - `Codes/Ph4_Gravity.py`        ph4 runs, collisions, ejections
 - `Codes/Bridge/NewTiger.py`    main coupling driver
 - `Codes/Bridge/Bridge.py`      low-level coupling routines
+- `Codes/test/`                 standalone runtime tests
 - `Analysis/tools/`             data extraction and derived quantities
-- `Analysis/plot_utils/`        plotting routines
+- `Analysis/plot_utils/`        generic plotting routines
 - `Analysis/snapshot/`          snapshot reader
+- `Analysis/legacy/`            historical scripts and model tables (not active)
 - `docs/`                       documentation (target for this work)
 
 ## Environment
@@ -38,10 +40,12 @@ Data flow: `Codes` -> HDF5 snapshots + CSV info -> `Analysis` -> tables/figures.
   `/home/boris/Amuse-env/bin/pip`. Run it from the directory the script
   expects (see below).
 - Do not install packages or modify the venv without asking.
-- Several modules depend on the working directory:
-      Codes/         -> `from Gravity import Gravity`
-      Codes/Bridge/  -> `import Bridge`, `import kick_f`
-      Analysis/      -> `import directories_dict`, `from tools...`, `from snapshot...`
+- Several modules depend on the working directory or `sys.path`:
+      Codes/            -> `from Gravity import Gravity`, `from core_center_vel import ...`
+      Codes/Bridge/     -> `import Bridge`, `import kick_f`
+      repository root   -> `from Codes...` (tests; NewTiger also needs Codes/Bridge)
+      Analysis/         -> `from tools...`, `from snapshot...`, `from plot_utils...`
+      Analysis/legacy/  -> legacy drivers import `directories_dict` and stale `tools.*`
 
 ## Rules for documentation work
 
@@ -68,16 +72,22 @@ Separate phase; never mix cleanup and documentation in one commit:
 ## Known broken local imports
 
 Real problems, to be fixed or reported, never documented as working:
+These historical scripts now live under `Analysis/legacy/`; their broken
+imports are kept as part of the legacy archive, not repaired.
 
-- `Codes/Ph4_Gravity.py` imports `Analysis.tools.get_data`, which does not exist
-  (`core_center_vel` is defined in `Codes/core_center_vel.py` and re-exported
-  by `Codes/Bridge/NewTiger.py`).
-- `Analysis/mesc_ebh_ncoll.py` and `Analysis/print_MMO.py` import
-  `tools.statistic_sim`, which does not exist.
-- `Analysis/adaptive_tstep_plot.py` imports `tools.plot`, which does not exist.
-- `Analysis/velocity_prof.py` imports `tools.velocity_dispersion`, which does
+- `Analysis/legacy/mesc_ebh_ncoll.py` and
+  `Analysis/legacy/print_MMO.py` import `tools.statistic_sim`, which does not
+  exist.
+- `Analysis/legacy/adaptive_tstep_plot.py` imports `tools.plot`, which does
   not exist.
-- `Analysis/submit_save_lrad_10.py` is a bash script with a `.py` extension.
+- `Analysis/legacy/velocity_prof.py` imports `tools.velocity_dispersion`,
+  which does not exist.
+- `Analysis/legacy/Mcrit_Mrelax.py` imports
+  `plot_utils.bh_formation_mass_criteria_plotter`, which moved to
+  `Analysis/legacy/`.
+- `Analysis/legacy/correct_escaped.py` imports
+  `Analysis.tools.density_center.compute_density_center_with_velocity`, while
+  the current function is `compute_density_center_velocity`.
 
 `import kick_f` is expected: it is a compiled extension excluded from git.
 
@@ -85,10 +95,11 @@ Real problems, to be fixed or reported, never documented as working:
 
 Do not rename or remove these without a repo-wide search:
 
-- `Analysis/directories_dict.py`: every `Model_*` dict (~17 importing files).
+- `Analysis/legacy/directories_dict.py`: every `Model_*` dict (legacy model
+  tables imported by historical scripts).
 - `Codes/Bridge/NewTiger.py`: `core_center_vel` (re-exported from
   `Codes/core_center_vel.py`).
-- `Analysis/print_state.py`: `get_data_from_stars_particles`.
+- `Analysis/legacy/print_state.py`: `get_data_from_stars_particles`.
 
 When documenting them, add: `# FROZEN: imported by <files>`.
 
@@ -106,3 +117,5 @@ When documenting them, add: `# FROZEN: imported by <files>`.
 - `main` tracks `origin/main` at `github.com/BorisCG/Gas_in_cluster`.
 - Commit messages in English, imperative mood.
 - `Analysis/output/` and `Analysis/submit_plots/` are intentionally untracked.
+- Jupyter checkpoints and virtual documents (`.ipynb_checkpoints/`,
+  `.virtual_documents/`) are ignored; do not commit notebook outputs.

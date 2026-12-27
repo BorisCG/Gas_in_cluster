@@ -2,7 +2,8 @@
 
 Analytical mass scales used in the black-hole formation analysis. The module
 contains only the mass-scale calculations and does not read snapshots or
-depend on `directories_dict`.
+depend on the legacy model directory tables in
+`Analysis/legacy/directories_dict.py`.
 
 ## Functions
 

@@ -1,29 +1,61 @@
+"""Plotting utilities for mass-component and collision evolution.
+
+Builds figures from saved ``Mass_info.hdf5`` files and collision-log
+statistics. Both functions create their own figures and return them so the
+caller can adjust titles, limits, scales, labels or save the result.
+
+Inputs
+------
+Complete paths to saved ``Mass_info.hdf5`` files, ``SnapshotReader``
+instances, and simulation labels.
+
+Outputs
+-------
+Matplotlib figures/axes and, for the comparison function, a dictionary with
+the extracted simulation data.
+
+Units
+-----
+Times are plotted in ``Myr`` and masses in ``MSun``. Normalized quantities
+are dimensionless ratios.
+
+Dependencies
+------------
+AMUSE, ``numpy``, Matplotlib and ``tools.collisions``.
+"""
+
 from amuse.io import read_set_from_file
 from amuse.units import units
 import matplotlib.pyplot as plt
-import pandas as pd
-import numpy as np
 from matplotlib.lines import Line2D
 
-from Analysis.tools.mass_evolution import get_collision_statistics, get_collision_history
+from tools.collisions import get_collision_statistics, get_collision_history
 
 
-def _extract_mass_evolution_data(save_directory):
-    """
-    Extract mass evolution data from saved HDF5 file.
+def _extract_mass_evolution_data(filename):
+    """Extract mass evolution data from a saved HDF5 file.
 
-    Parameters:
+    Parameters
     ----------
-    save_directory : str
-        Directory where the Mass_info.hdf5 file is stored.
+    filename : str
+        Complete path to a ``Mass_info.hdf5`` file.
 
-    Returns:
+    Returns
     -------
-    tuple
-        (timestamps, total_mass, escaped_mass, black_hole_mass, nsc_mass, cmo_mass)
+    timestamps : amuse.units.quantity.Quantity
+        Snapshot timestamps, sorted by timestamp.
+    total_mass : amuse.units.quantity.Quantity
+        Total stellar mass per snapshot.
+    escaped_mass : amuse.units.quantity.Quantity
+        Escaped stellar mass per snapshot.
+    black_hole_mass : amuse.units.quantity.Quantity
+        Most massive object mass per snapshot.
+    nsc_mass : amuse.units.quantity.Quantity
+        Nuclear star cluster mass per snapshot.
+    cmo_mass : amuse.units.quantity.Quantity
+        Central massive object mass per snapshot.
     """
     # Load and sort by timestamp
-    filename = f'{save_directory}Mass_info.hdf5'
     data = read_set_from_file(filename, 'hdf5').sorted_by_attribute('timestamp')
 
     # Extract attributes
@@ -37,47 +69,51 @@ def _extract_mass_evolution_data(save_directory):
     return timestamps, total_mass, escaped_mass, black_hole_mass, nsc_mass, cmo_mass
 
 
-def plot_cluster_mass_evolution(snapshot_reader, save_directory, save=False, save_path='', x_lim=None):
-    """
-    Generate 4 vertical plots showing the stellar cluster mass evolution.
+def plot_cluster_mass_evolution(snapshot_reader, filename):
+    """Plot three panels of cluster mass evolution for one simulation.
 
-    Plots:
-    - Collision masses (conserved vs deleted)
-    - Normalized mass evolution (total, NSC, escaped, MMO)
-    - Most massive object mass evolution (log scale)
-    - Escaped mass vs MMO mass comparison
+    The panels show normalized total/NSC/escaped/MMO mass evolution,
+    conserved/deleted collision masses versus time on a logarithmic axis, and
+    escaped mass versus MMO mass.
 
-    Parameters:
+    Parameters
     ----------
-    snapshot_reader : SnapshotReader
-        SnapshotReader instance for the simulation.
-    save_directory : str
-        Directory where the Mass_info.hdf5 file is stored.
-    save : bool, optional
-        If True, saves the figure. Default is False.
-    save_path : str, optional
-        Directory for saving the figure. Default is ''.
-    x_lim : tuple, optional
-        X-axis limits (min, max) in Myr. Default is None.
+    snapshot_reader : snapshot.snapshot_reader.SnapshotReader
+        Reader for the simulation; used to read initial stellar properties
+        and the collision log.
+    filename : str
+        Complete path to the ``Mass_info.hdf5`` mass-evolution file.
 
-    Returns:
+    Returns
     -------
-    None
-        Displays or saves the figure.
+    fig : matplotlib.figure.Figure
+        Figure containing the three panels.
+    axes : tuple of matplotlib.axes.Axes
+        Axes ``(ax0, ax1, ax2)`` for the three panels.
+
+    Notes
+    -----
+    The function does not save the figure or adjust shared x-limits; the
+    caller can modify and save the returned objects. Titles, legends, colors
+    and grid style are defined here because this is a specific mass-evolution
+    diagnostic plot.
     """
     # Get initial data
     initial_stars = snapshot_reader.get_stars_snapshot(0)
     initial_mass = initial_stars.total_mass()
     min_star_mass = initial_stars.mass.min().value_in(units.MSun)
 
-    # Get collision statistics and history
-    collision_numbers, collision_times, conserved_masses, deleted_masses = get_collision_statistics(
-        snapshot_reader
-    )
+    # Get collision statistics
+    (
+        collision_numbers, 
+        collision_times,
+        conserved_masses, 
+        deleted_masses
+    ) = get_collision_statistics(snapshot_reader)
 
     # Extract mass evolution data
     timestamps, total_mass, escaped_mass, black_hole_mass, nsc_mass, cmo_mass = _extract_mass_evolution_data(
-        save_directory
+        filename
     )
 
     # Convert times to Myr
@@ -85,112 +121,92 @@ def plot_cluster_mass_evolution(snapshot_reader, save_directory, save=False, sav
     collision_times_myr = collision_times.value_in(units.yr) / 1e6
 
     # Create figure with custom spacing
-    fig = plt.figure(figsize=(8, 9))
-    gs = fig.add_gridspec(4, 1, height_ratios=[1, 1, 1, 1])
-    plt.subplots_adjust(hspace=0)
+    fig = plt.figure(figsize=(8, 7))
+    gs = fig.add_gridspec(3, 1, height_ratios=[1, 1, 1])
+    fig.subplots_adjust(hspace=0)
 
     ax0 = fig.add_subplot(gs[0])
     ax1 = fig.add_subplot(gs[1], sharex=None)
     ax2 = fig.add_subplot(gs[2], sharex=ax1)
-    ax3 = fig.add_subplot(gs[3], sharex=ax1)
 
-    # --- Graph 1: Collision masses ---
-    ax0.axhline(y=min_star_mass, color='black', linestyle='--', linewidth=0.8, alpha=0.9, label=r'$m_*^0$')
-    ax0.plot(conserved_masses.value_in(units.MSun), '.', label='Conserved')
-    ax0.plot(deleted_masses.value_in(units.MSun), '.', label='Deleted')
-    ax0.legend(loc='upper left')
+    # --- Panel 1: Normalized mass evolution ---
+    ax0.plot(times_myr, (nsc_mass + escaped_mass + black_hole_mass) / initial_mass,
+             label=r'$M_{tot}$', color='navy')
+    ax0.plot(times_myr, nsc_mass / initial_mass, label=r'$M_{NSC}$', color='gold')
+    ax0.plot(times_myr, escaped_mass / initial_mass, label=r'$M_{Esc}$', color='green')
+    ax0.plot(times_myr, black_hole_mass / initial_mass, label=r'$M_{MMO}$', color='darkred')
+    ax0.legend(loc='center left', ncol=4)
     ax0.grid(True, linestyle=':')
-    ax0.set_ylabel(r'Mass [M$_\odot$]')
+    ax0.set_ylabel('Normalized mass')
     ax0.autoscale(enable=True, axis='both', tight=False)
 
-    # --- Graph 2: Normalized mass evolution ---
-    ax1.plot(times_myr, (nsc_mass + escaped_mass + black_hole_mass) / initial_mass,
-             label='Total', color='navy')
-    ax1.plot(times_myr, nsc_mass / initial_mass, label='NSC', color='gold')
-    ax1.plot(times_myr, escaped_mass / initial_mass, label='Escaped', color='green')
-    ax1.plot(times_myr, black_hole_mass / initial_mass, label='MMO', color='darkred')
-    ax1.legend(loc='center left')
+    # --- Panel 2: Conserved/deleted collision masses (log scale) ---
+    ax1.axhline(y=min_star_mass, color='black', linestyle='--', linewidth=0.8, 
+                alpha=0.9, label=r'$m_0$')
+    ax1.plot(collision_times_myr, conserved_masses.value_in(units.MSun), '.', label='Conserved')
+    ax1.plot(collision_times_myr, deleted_masses.value_in(units.MSun), '.', label='Deleted')
+    ax1.legend()
     ax1.grid(True, linestyle=':')
-    ax1.set_ylabel('Normalized mass')
+    ax1.set_yscale('log')
+    ax1.set_ylabel(r'Mass [M$_\odot$]')
     ax1.autoscale(enable=True, axis='both', tight=False)
     plt.setp(ax1.get_xticklabels(), visible=False)
 
-    # --- Graph 3: Most Massive Object evolution (log scale) ---
-    ax2.axhline(y=min_star_mass, color='black', linestyle='--', linewidth=0.8, alpha=0.9, label=r'$m_*^0$')
+    # --- Panel 3: Escaped mass vs MMO comparison ---
+    ax2.axhline(y=min_star_mass, color='black', linestyle='--', linewidth=0.8, 
+                alpha=0.9, label=r'$m_0$')
     ax2.plot(times_myr, black_hole_mass.value_in(units.MSun), '-', label='MMO', color='darkred')
-    ax2.plot(collision_times_myr, conserved_masses.value_in(units.MSun), '.', label='Conserved')
-    ax2.plot(collision_times_myr, deleted_masses.value_in(units.MSun), '.', label='Deleted')
+    ax2.plot(times_myr, escaped_mass.value_in(units.MSun), '-', label=r'$M_{esc}$', color='darkgreen')
     ax2.legend()
     ax2.grid(True, linestyle=':')
-    ax2.set_yscale('log')
     ax2.set_ylabel(r'Mass [M$_\odot$]')
+    ax2.set_xlabel('Time [Myr]')
     ax2.autoscale(enable=True, axis='both', tight=False)
-    plt.setp(ax2.get_xticklabels(), visible=False)
-
-    # --- Graph 4: Escaped mass vs MMO comparison ---
-    ax3.axhline(y=min_star_mass, color='black', linestyle='--', linewidth=0.8, alpha=0.9, label=r'$m_*^0$')
-    ax3.plot(times_myr, black_hole_mass.value_in(units.MSun), '-', label='MMO', color='darkred')
-    ax3.plot(times_myr, escaped_mass.value_in(units.MSun), '-', label=r'$M_{esc}$', color='darkgreen')
-    ax3.legend()
-    ax3.grid(True, linestyle=':')
-    ax3.set_ylabel(r'Mass [M$_\odot$]')
-    ax3.set_xlabel('Time [Myr]')
-    ax3.autoscale(enable=True, axis='both', tight=False)
-
-    # Synchronize x-axis limits
-    if x_lim is not None:
-        x_min, x_max = x_lim
-    else:
-        x_min = min(min(times_myr), min(collision_times_myr))
-        x_max = max(max(times_myr), max(collision_times_myr))
-
-    ax1.set_xlim(x_min, x_max)
 
     # Align y-labels
-    fig.align_ylabels([ax0, ax1, ax2, ax3])
+    fig.align_ylabels([ax0, ax1, ax2])
 
-    # Save figure
-    if save:
-        filename = f'{save_path}cluster_mass_evolution.png'
-        fig.savefig(filename, dpi=350, bbox_inches='tight', facecolor='white')
-        print(f"Figure saved to: {filename}")
-        plt.close()
-    else:
-        plt.show()
+    return fig, (ax0, ax1, ax2)
 
 
-def plot_simulation_dynamics_comparison(snapshot_readers, save_directories, simulation_labels,
-                                        save=False, save_path='', time_limit=None, y_limits=None):
-    """
-    Compare mass and collision dynamics across multiple simulations.
+def plot_simulation_dynamics_comparison(snapshot_reader_list, filename_list, simulation_labels):
+    """Compare mass and collision dynamics across multiple simulations.
 
-    Creates 4 subplots showing:
-    - Escaped mass evolution (normalized)
-    - Collision evolution (normalized)
-    - Black hole efficiency
-    - Black hole mass evolution
+    Creates four vertically stacked subplots showing normalized escaped mass,
+    cumulative collisions (all and MMO), black-hole efficiency and MMO mass.
 
-    Parameters:
+    Parameters
     ----------
-    snapshot_readers : list
-        List of SnapshotReader instances for each simulation.
-    save_directories : list
-        List of directories where Mass_info.hdf5 files are stored.
-    simulation_labels : list
-        Labels for each simulation.
-    save : bool, optional
-        If True, saves the figure. Default is False.
-    save_path : str, optional
-        Directory for saving the figure. Default is ''.
-    time_limit : Amuse quantity, optional
-        Time limit for x-axis in years. Default is None.
-    y_limits : list of tuples, optional
-        Y-axis limits for each subplot. Default is None.
+    snapshot_reader_list : list of snapshot.snapshot_reader.SnapshotReader
+        One reader per simulation, used to extract initial mass and collision
+        history.
+    filename_list : list of str
+        Complete paths to the ``Mass_info.hdf5`` files, one per simulation.
+    simulation_labels : list of str
+        Labels used in the legend and as keys in the returned data dictionary.
 
-    Returns:
+    Returns
     -------
-    dict
-        Processed data from the simulations.
+    simulation_data : dict
+        Extracted data for each simulation, keyed by label, including
+        timestamps, mass components, collision histories, efficiencies,
+        initial mass, star count and assigned color.
+    fig : matplotlib.figure.Figure
+        Figure containing the comparison panels.
+    axes : numpy.ndarray of matplotlib.axes.Axes
+        Four comparison axes.
+
+    Raises
+    ------
+    ValueError
+        If the three input lists do not have the same length.
+
+    Notes
+    -----
+    The function creates its own figure and axes and does not save or adjust
+    axis limits. Titles, panel styling and saving are left to the caller.
+    The collision-history fifth return value (MMO collision-tree counts) is
+    currently not stored or plotted.
     """
     # Color palette
     COLOR_PALETTE = [
@@ -209,28 +225,33 @@ def plot_simulation_dynamics_comparison(snapshot_readers, save_directories, simu
     ]
 
     # Validate input
-    if len(save_directories) != len(simulation_labels):
+    if len(filename_list) != len(simulation_labels):
         raise ValueError("Number of save_directories must match number of labels")
-
-    if len(snapshot_readers) != len(simulation_labels):
+    
+    if len(snapshot_reader_list) != len(simulation_labels):
         raise ValueError("Number of snapshot_readers must match number of labels")
 
-    if len(save_directories) > len(COLOR_PALETTE):
-        print(f"Warning: More simulations ({len(save_directories)}) than colors ({len(COLOR_PALETTE)})")
+    if len(filename_list) > len(COLOR_PALETTE):
+        print(f"Warning: More simulations ({len(filename_list)}) than colors ({len(COLOR_PALETTE)})")
 
     # Initialize data storage
     simulation_data = {}
 
     # Process each simulation
-    for i, (snapshot_reader, save_directory, label) in enumerate(
-            zip(snapshot_readers, save_directories, simulation_labels)):
+    for i, (snapshot_reader, filename, label) in enumerate(
+            zip(snapshot_reader_list, filename_list, simulation_labels)):
         print(f"\nProcessing simulation: {label}", flush=True)
         print("-" * 40, flush=True)
 
         # Extract mass evolution data
-        timestamps, total_mass, escaped_mass, bh_mass, nsc_mass, cmo_mass = _extract_mass_evolution_data(
-            save_directory
-        )
+        (
+            timestamps, 
+            total_mass, 
+            escaped_mass, 
+            bh_mass, 
+            nsc_mass, 
+            cmo_mass 
+        ) = _extract_mass_evolution_data(filename)
 
         # Get initial data
         initial_stars = snapshot_reader.get_stars_snapshot(0)
@@ -242,9 +263,13 @@ def plot_simulation_dynamics_comparison(snapshot_readers, save_directories, simu
         print(f"Initial star count: {star_count}")
 
         # Get collision history
-        collision_times, cumulative_collisions, mmo_times, mmo_cumulative_collisions = get_collision_history(
-            snapshot_reader
-        )
+        (
+            collision_times,
+            cumulative_collisions,
+            mmo_times,
+            mmo_cumulative_collisions,
+            mmo_collision_tree_counts
+        ) = get_collision_history(snapshot_reader)
 
         # Calculate black hole efficiency
         bh_efficiency = 1 / (1 + nsc_mass / bh_mass)
@@ -260,6 +285,7 @@ def plot_simulation_dynamics_comparison(snapshot_readers, save_directories, simu
             'cumulative_collisions': cumulative_collisions,
             'mmo_times': mmo_times,
             'mmo_cumulative_collisions': mmo_cumulative_collisions,
+            'mmo_collision_tree': mmo_collision_tree_counts,
             'bh_efficiency': bh_efficiency,
             'initial_total_mass': initial_total_mass,
             'star_count': star_count,
@@ -267,8 +293,8 @@ def plot_simulation_dynamics_comparison(snapshot_readers, save_directories, simu
         }
 
     # Create figure
-    fig, axes = plt.subplots(4, 1, figsize=(6, 9), sharex=True)
-    plt.subplots_adjust(hspace=0.1)
+    fig, axes = plt.subplots(4, 1, figsize=(8, 9), sharex=True)
+    fig.subplots_adjust(hspace=0)
 
     # Plot configurations
     plot_configs = [
@@ -336,32 +362,7 @@ def plot_simulation_dynamics_comparison(snapshot_readers, save_directories, simu
     # Set x-axis label for bottom subplot
     axes[-1].set_xlabel('Time (Myr)', fontsize=12)
 
-    # Set x-axis limits
-    if time_limit is not None:
-        plt.xlim(0, time_limit.value_in(units.yr) / 1e6)
-
-    # Set y-axis limits
-    if y_limits is not None:
-        for i, ax in enumerate(axes):
-            if i < len(y_limits):
-                ax.set_ylim(y_limits[i])
-    else:
-        # Auto-adjust top limits for first three subplots
-        for i, ax in enumerate(axes):
-            if i < 3:
-                ymin, ymax = ax.get_ylim()
-                new_ymax = max(ymax, 0.05)
-                ax.set_ylim(ymin, new_ymax)
-
     # Final formatting
-    plt.tight_layout()
+    fig.tight_layout()
 
-    if save:
-        filename = f'{save_path}{len(simulation_labels)}_simulations_dynamics_comparison.png'
-        plt.savefig(filename, bbox_inches='tight', dpi=300, facecolor='white')
-        print(f"Plot saved as: {filename}")
-        plt.close()
-    else:
-        plt.show()
-
-    return simulation_data
+    return simulation_data, fig, axes

@@ -64,9 +64,10 @@ must be documented, not "fixed" by renaming.
 
 - `Analysis/snapshot/snapshot_reader.py`: reads `snapshot_info.csv`; requires
   `N_Snap`; creates `analysis/` inside the simulation directory.
-- `Analysis/tools/mass_info.py`: reads `collision_info.csv`.
-- `Analysis/plot_utils/timestep.py`: reads `adaptive_tstep.csv`.
-- `Analysis/print_MMO.py`: reads `adaptive_tstep.csv` and `snapshot_info.csv`.
+- `Analysis/tools/collisions.py`: reads `collision_info.csv`.
+- `Analysis/plot_utils/timestep_plotter.py`: reads `adaptive_tstep.csv`.
+- `Analysis/legacy/print_MMO.py`: reads `adaptive_tstep.csv` and
+  `snapshot_info.csv`.
 
 ## Rules for documenting this
 

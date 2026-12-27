@@ -10,29 +10,35 @@ description: Structure and conventions of the Analysis package (tools, plot_util
 | Directory | Role | Examples |
 | --- | --- | --- |
 | `snapshot/` | reading simulation output | `snapshot_reader.SnapshotReader` |
-| `tools/` | computation on snapshots | `mass_info`, `lagrangian_radius`, `core_density` |
-| `plot_utils/` | figures | `timestep`, `mass_evolution_plotter` |
-| top level | driver scripts | `print_state.py`, `Critic_mass.py`, `Lrad_save.py` |
+| `tools/` | computation on snapshots | `center_tracking`, `lagrangian_radius`, `mass_evolution`, `mass_scales` |
+| `plot_utils/` | generic plotting helpers | `star_field_plotter`, `timestep_plotter`, `mass_evolution_plotter` |
+| `legacy/` | historical scripts and model tables | `directories_dict.py`, `print_state.py`, `Critic_mass.py` |
 
-Driver scripts execute work at import time. Many have no `if __name__` guard:
-`print_state.py` writes CSVs for several models just by being imported. Never
-import a top-level script; run it or read it.
+The top level holds package metadata (`__init__.py` files) and no active
+driver scripts. Historical driver scripts were moved to `legacy/`. They
+execute work at import time and many have no `if __name__` guard:
+`legacy/print_state.py` writes CSVs for several models just by being imported.
+Never import a legacy script; run it or read it.
 
 ## Imports and path assumptions
 
-- Driver scripts assume `cwd = Analysis/`: `import directories_dict as dd`,
-  `from tools...`, `from snapshot...`.
-- `sys.path.append('/home/bcuevas/Analysis/')` is a stale absolute path from the
-  cluster. Document it as an environment dependency; do not copy the pattern.
-- `Codes/Ph4_Gravity.py` imports `Analysis.tools.get_data`, which does not
-  exist. That is a broken contract, not a convention.
+- Active analysis modules assume `cwd = Analysis/` or `Analysis/` on
+  `sys.path`: `from tools...`, `from snapshot...`, `from plot_utils...`.
+- Legacy drivers in `Analysis/legacy/` import `directories_dict as dd` from
+  that directory and contain stale absolute `sys.path.append(...)` paths from
+  the cluster. Document them as environment dependencies; do not copy the
+  pattern into active code.
+- Some legacy scripts import modules that no longer exist; see the known
+  broken imports list in `AGENTS.md`. Do not document them as working.
 
 ## Model paths
 
-`directories_dict.py` maps model names to simulation directories, e.g.
+`Analysis/legacy/directories_dict.py` maps model names to simulation
+directories, e.g.
 `Model_A_ph4 = {'sim_1': '/home/bcuevas/Simulations/Ph4/Model_A/sim_1/'}`.
-Every value ends with `/`. About 17 files import this module, so these names are
-`FROZEN`. Document the mapping, not just the variable.
+Every value ends with `/`. Legacy scripts import this module, so the names are
+`FROZEN`. Document the mapping, not just the variable. Active tools and
+plotters receive paths explicitly and should not import `directories_dict`.
 
 ## Reading data
 
@@ -55,10 +61,10 @@ creates an `analysis/` directory inside the simulation path. See the
 ## Rules for documentation work
 
 - Do not rename or delete `Model_*` dicts, `tools.*` functions imported by
-  drivers, or `SnapshotReader` methods.
+  legacy scripts, or `SnapshotReader` methods.
 - Do not unify import styles: changing `import directories_dict as dd` to a
-  package import would break every driver.
-- Document each driver's command-line interface by reading its
-  `argparse` definition, not by guessing.
+  package import would break the legacy scripts that rely on it.
+- Document each driver's command-line interface by reading its `argparse`
+  definition, not by guessing.
 - Slurm scripts under `submit_plots/` are untracked. Document the command shape
   in `docs/reference/hpc.md` instead of copying the scripts.

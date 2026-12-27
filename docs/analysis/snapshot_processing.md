@@ -7,8 +7,9 @@ of snapshot indices, optionally in parallel chunks.
 
 - `_normalize_snapshot_indices(snapshot_reader, snapshot_indices)`
   Converts `None` to all snapshot indices, converts negative indices to
-  positive positions using `len(snapshot_reader.stars_filenames)`, and
-  returns a NumPy integer array. It does not validate bounds.
+  positive positions using `len(snapshot_reader.stars_filenames)`, removes
+  duplicates via `np.unique`, and returns a sorted NumPy integer array. It
+  does not validate bounds.
 - `_apply_analysis_at_index(args)`
   Internal worker. Receives `(snapshot_index, analysis_function,
   function_kwargs)`, copies the kwargs dictionary, adds
@@ -99,6 +100,7 @@ PicklingError: Can't pickle <function <lambda> ...>
 - `_normalize_snapshot_indices` is shared by `mass_evolution.py` and
   `lagrangian_radius.py`. Its leading underscore marks it as an internal
   helper, though it is imported by those modules.
-- `velocity_plotter.py` still references cumulative velocity functions that
-  were removed with the legacy `velocity_analysis.py`; that module needs to be
-  rebuilt or retired separately.
+- `velocity_plotter.py` was retired to `Analysis/legacy/`; it still references
+  cumulative velocity functions that were removed with the legacy
+  `velocity_analysis.py`. Active velocity plots live in
+  `plot_utils/star_field_plotter.py`.
