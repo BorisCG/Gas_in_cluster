@@ -95,8 +95,7 @@ Stored attributes verified from the test output:
   directly.
 - Both star and gas snapshots are loaded for every processed index even when
   `particle_type='stars'`.
-- Existing indices are compared as integers without normalizing negative
-  indices first; a negative index may not match its stored positive equivalent.
+- Existing indices are normalized and compared as integers before processing.
 - `key` and `index` duplicate the snapshot identifier in the stored particle
   set.
 - `Lrad_<percentage>` names use `int(100 * mass_fraction)`, which can truncate

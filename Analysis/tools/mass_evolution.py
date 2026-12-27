@@ -49,6 +49,7 @@ writing.
 
 # Libraries for reading data
 from tools.particle_properties import extract_mass_components
+from tools.snapshot_processing import _normalize_snapshot_indices
 
 # Tools libraries
 from amuse.datamodel import Particles, Particle
@@ -58,14 +59,6 @@ import os
 
 # multiprocessing
 import multiprocessing as mp
-
-def _normalize_snapshot_indices(snapshot_reader, snapshot_indices):
-    num_snapshots = len(snapshot_reader.stars_filenames)
-    if snapshot_indices is None:
-        return np.arange(num_snapshots, dtype=int)
-
-    indices = np.asarray(snapshot_indices, dtype=int)
-    return np.where(indices < 0, num_snapshots + indices, indices)
 
 def store_mass_info_from_simulation(snapshot_reader, output_particles=None, 
                                     snapshot_indices=None):

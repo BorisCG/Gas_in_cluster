@@ -39,16 +39,9 @@ in its output particle set.
 
 ## Known issues and limitations
 
-- `SnapshotReader`, `Particles` and `Particle` are still imported in
-  `density_center.py` but are unused after removing the former storage
-  function; `ruff` reports them as `F401`.
-- Existing callers still use the previous function name
-  `compute_density_center_with_velocity`:
-  `tools/lagrangian_radius.py`, `tools/hdf5_loader.py` and
-  `correct_escaped.py`. The current function is named
-  `compute_density_center_velocity`.
-- `tools/profile_calculator.py` still imports the removed
-  `compute_density_center` function and calls it four times.
+- `correct_escaped.py` still imports the previous function name
+  `compute_density_center_with_velocity`. The current function is named
+  `compute_density_center_velocity`. Other old references have been updated.
 - The function assumes at least `k_neighbors + 1` particles so that the
   requested neighbour column exists; it does not validate this condition.
 - In unit-aware mode the velocity array is initialized in `km/s`, so the

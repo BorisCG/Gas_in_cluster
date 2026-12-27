@@ -64,6 +64,7 @@ import multiprocessing as mp
 import os
 
 from tools.density_center import compute_density_center_velocity
+from tools.snapshot_processing import _normalize_snapshot_indices
 
 
 def compute_lagrangian_radii(x_coords, y_coords, z_coords, 
@@ -195,8 +196,9 @@ def store_lagrangian_radii_from_simulation(snapshot_reader,
         output_particles = Particles(0)
 
     # Use all snapshots if no specific indices provided
-    if snapshot_indices is None:
-        snapshot_indices = np.arange(0, len(snapshot_reader.stars_filenames))
+    snapshot_indices = _normalize_snapshot_indices(
+        snapshot_reader, snapshot_indices
+    )
 
     # Process each snapshot
     for snapshot_index in snapshot_indices:
@@ -305,12 +307,13 @@ def save_lagrangian_radii_sequential(snapshot_reader, k_neighbors=6,
     -----
     Existing indices in the output HDF5 file are filtered out before
     processing. The combined particle set is sorted by ``index`` and the
-    output file is overwritten. Indices are compared after conversion to
-    ``int``; negative indices are not normalized before this comparison.
+    output file is overwritten. Indices are normalized and compared after
+    conversion to ``int``.
     """
-
-    if snapshot_indices is None:
-        snapshot_indices = np.arange(0, len(snapshot_reader.stars_filenames))
+    
+    snapshot_indices = _normalize_snapshot_indices(
+        snapshot_reader, snapshot_indices
+    )
 
     # Construct filename
     if use_bound_only:
@@ -470,15 +473,15 @@ def parallel_lagrangian_radii(snapshot_reader,
     pending indices remain and the existing set has at least as many rows as
     the requested snapshots, the existing set is returned without rewriting.
     If no chunk succeeds and that condition is not met, a ``RuntimeError`` is
-    raised. Existing indices are compared as integers; negative indices are
-    not normalized before this comparison.
+    raised. Existing indices are normalized and compared as integers.
     """
     # Create save directory if it doesn't exist
     os.makedirs(save_directory, exist_ok=True)
 
     # Determine indices to process
-    if snapshot_indices is None:
-        snapshot_indices = np.arange(0, len(snapshot_reader.stars_filenames))
+    snapshot_indices = _normalize_snapshot_indices(
+        snapshot_reader, snapshot_indices
+    )
 
     # Construct output filename
     if use_bound_only:

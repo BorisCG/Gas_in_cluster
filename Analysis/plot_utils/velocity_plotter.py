@@ -2,7 +2,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.cm as cm
 
-from tools.velocity_analysis import (
+from Analysis.tools.snapshot_processing import (
     cumulative_velocity_dispersion,
     cumulative_momentum,
     cumulative_kinetic_energy,

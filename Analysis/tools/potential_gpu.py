@@ -1,30 +1,51 @@
+"""CuPy GPU checks for nearest-neighbour distances, potential and force.
+
+This module is a small validation/benchmark utility for CuPy rather than part
+of the simulation coupling. It computes pairwise quantities directly on the
+GPU in blocks and converts the results back to AMUSE quantities. NumPy and
+CuPy arrays use ``float64`` so that SI distances in metres do not underflow.
+
+Inputs
+------
+An AMUSE ``ParticleSet`` with ``position`` (and ``mass`` for potential and
+force), a positive GPU block size, and a softening length for the potential
+and force functions.
+
+Outputs
+-------
+- nearest-neighbour distance per particle, with the requested length unit;
+- specific gravitational potential per particle in ``m**2/s**2``;
+- scalar gravitational force magnitude per particle in ``kg*m/s**2``.
+
+Dependencies
+------------
+CuPy with a working GPU, AMUSE units and constants, and ``time``.
+
+Note: these functions print progress information to stdout.
+"""
+
 # AMUSE libraries
 from amuse.units import units, constants
 
-# Visualization libraries
-import matplotlib.pyplot as plt
-
 # Numerical libraries
-import numpy as np
 import cupy as cp
 import time
 
 
 def _calculate_num_iterations(total_elements, block_size):
-    """
-    Calculates the number of iterations needed to process all elements in blocks.
+    """Return the number of blocks needed to cover all elements.
 
-    Parameters:
+    Parameters
     ----------
     total_elements : int
         Total number of elements to process.
     block_size : int
         Number of elements per block.
 
-    Returns:
+    Returns
     -------
     int
-        Number of iterations/blocks needed.
+        Ceiling of ``total_elements / block_size``.
     """
     if total_elements % block_size == 0:
         return int(total_elements / block_size)
@@ -33,27 +54,33 @@ def _calculate_num_iterations(total_elements, block_size):
 
 
 def compute_nearest_neighbor_distances_gpu(particles, block_size, length_unit):
-    """
-    Computes the distance to the nearest neighbor for each particle using GPU acceleration.
+    """Compute nearest-neighbour distances on the GPU in blocks.
 
-    Parameters:
+    Parameters
     ----------
-    particles : ParticleSet
-        AMUSE particle set containing positions.
+    particles : amuse.datamodel.particles.ParticleSet
+        AMUSE particle set containing ``position``.
     block_size : int
-        Number of particles to process per GPU block/chunk.
-    length_unit : Amuse unit
-        Unit for the output distances (e.g., units.AU, units.pc).
+        Number of particles processed per GPU block.
+    length_unit : amuse.units.unit
+        Unit used to convert positions and return the distances, for example
+        ``units.pc``.
 
-    Returns:
+    Returns
     -------
-    Amuse quantity array
-        Array of nearest neighbor distances for each particle.
+    amuse.units.quantity.Quantity
+        Nearest-neighbour distance for each particle, excluding self, with
+        units ``length_unit``.
+
+    Notes
+    -----
+    Distances and positions are computed with CuPy ``float64`` arrays. Self
+    distances are set to infinity before taking the minimum in each row.
     """
     # Convert to CuPy arrays
     num_particles = len(particles)
-    particle_positions = cp.array([p.position.value_in(length_unit) for p in particles], dtype=cp.float32)
-    nearest_distances = cp.zeros(len(particles))
+    particle_positions = cp.array([p.position.value_in(length_unit) for p in particles], dtype=cp.float64)
+    nearest_distances = cp.zeros(len(particles), dtype=cp.float64)
 
     print('Calculating distances...', flush=True)
     print(f'Total number of particles: {num_particles}', flush=True)
@@ -87,30 +114,37 @@ def compute_nearest_neighbor_distances_gpu(particles, block_size, length_unit):
 
 
 def compute_potential_gpu(particles, block_size, softening_length):
-    """
-    Computes the gravitational potential energy per particle using GPU acceleration.
+    """Compute the specific gravitational potential per particle on the GPU.
 
-    Parameters:
+    Parameters
     ----------
-    particles : ParticleSet
-        AMUSE particle set containing positions and masses.
+    particles : amuse.datamodel.particles.ParticleSet
+        AMUSE particle set containing ``position`` and ``mass``.
     block_size : int
-        Number of particles to process per GPU block/chunk.
-    softening_length : Amuse quantity
-        Plummer softening length (epsilon).
+        Number of particles processed per GPU block.
+    softening_length : amuse.units.quantity.Quantity
+        Plummer softening length (``epsilon``); it is converted to metres.
 
-    Returns:
+    Returns
     -------
-    Amuse quantity array
-        Gravitational potential for each particle (units: m^2/s^2).
+    amuse.units.quantity.Quantity
+        Specific gravitational potential for each particle in
+        ``m**2/s**2``. The self-contribution is excluded and the sign follows
+        the usual negative potential convention.
+
+    Notes
+    -----
+    Positions, masses and the gravitational constant are converted to CuPy
+    ``float64`` arrays. For each block, the softened inverse distance is
+    ``1 / sqrt(r**2 + epsilon**2)`` with the diagonal set to zero.
     """
-    gravitational_constant = cp.float32(constants.G.value_in(constants.G.unit))
-    softening_squared = cp.float32(softening_length.value_in(units.m) ** 2)
+    gravitational_constant = cp.float64(constants.G.value_in(constants.G.unit))
+    softening_squared = cp.float64(softening_length.value_in(units.m) ** 2)
 
     num_particles = len(particles)
-    particle_positions = cp.array([p.position.value_in(units.m) for p in particles], dtype=cp.float32)
-    particle_masses = cp.array(particles.mass.value_in(units.kg), dtype=cp.float32)
-    gravitational_potential = cp.zeros(len(particles), dtype=cp.float32)
+    particle_positions = cp.array([p.position.value_in(units.m) for p in particles], dtype=cp.float64)
+    particle_masses = cp.array(particles.mass.value_in(units.kg), dtype=cp.float64)
+    gravitational_potential = cp.zeros(len(particles), dtype=cp.float64)
 
     total_blocks = _calculate_num_iterations(num_particles, block_size)
     block_counter = 0
@@ -123,7 +157,6 @@ def compute_potential_gpu(particles, block_size, softening_length):
         # Compute distances between current block and all particles
         position_diff = current_block[:, cp.newaxis, :] - particle_positions[cp.newaxis, :, :]
         distances = cp.sqrt(cp.sum(position_diff ** 2, axis=2))
-        distances[distances <= 0] = 1.0
 
         # Compute softened inverse distance
         inverse_distance = 1.0 / cp.sqrt(distances ** 2 + softening_squared)
@@ -145,30 +178,37 @@ def compute_potential_gpu(particles, block_size, softening_length):
 
 
 def compute_force_gpu(particles, block_size, softening_length):
-    """
-    Computes the scalar gravitational force magnitude per particle using GPU acceleration.
+    """Compute the scalar gravitational force magnitude per particle.
 
-    Parameters:
+    Parameters
     ----------
-    particles : ParticleSet
-        AMUSE particle set containing positions and masses.
+    particles : amuse.datamodel.particles.ParticleSet
+        AMUSE particle set containing ``position`` and ``mass``.
     block_size : int
-        Number of particles to process per GPU block/chunk.
-    softening_length : Amuse quantity
-        Plummer softening length (epsilon).
+        Number of particles processed per GPU block.
+    softening_length : amuse.units.quantity.Quantity
+        Plummer softening length (``epsilon``); it is converted to metres.
 
-    Returns:
+    Returns
     -------
-    Amuse quantity array
-        Gravitational force magnitude for each particle (units: kg * m / s^2).
+    amuse.units.quantity.Quantity
+        Magnitude of the gravitational force on each particle in
+        ``kg*m/s**2`` (newtons). The self-contribution is excluded.
+
+    Notes
+    -----
+    The acceleration vector of each particle is computed from the softened
+    inverse-cube distance and then multiplied by that particle's mass to
+    obtain a force magnitude. CuPy arrays use ``float64`` to avoid float32
+    underflow for SI-scale separations in metres.
     """
-    gravitational_constant = cp.float32(constants.G.value_in(constants.G.unit))
-    softening_squared = cp.float32(softening_length.value_in(units.m) ** 2)
+    gravitational_constant = cp.float64(constants.G.value_in(constants.G.unit))
+    softening_squared = cp.float64(softening_length.value_in(units.m) ** 2)
 
     num_particles = len(particles)
-    particle_positions = cp.array([p.position.value_in(units.m) for p in particles], dtype=cp.float32)
-    particle_masses = cp.array(particles.mass.value_in(units.kg), dtype=cp.float32)
-    acceleration_magnitude = cp.zeros(len(particles), dtype=cp.float32)
+    particle_positions = cp.array([p.position.value_in(units.m) for p in particles], dtype=cp.float64)
+    particle_masses = cp.array(particles.mass.value_in(units.kg), dtype=cp.float64)
+    acceleration_magnitude = cp.zeros(len(particles), dtype=cp.float64)
 
     start_time = time.time()
     total_blocks = _calculate_num_iterations(num_particles, block_size)
@@ -207,204 +247,3 @@ def compute_force_gpu(particles, block_size, softening_length):
 
     print('', flush=True)
     return (acceleration_magnitude * particle_masses).get() | (units.kg * units.m * units.s ** -2)
-
-
-def plot_nearest_neighbor_histogram(distances, num_bins, softening_length, stellar_radius=0 | units.RSun,
-                                    particle_type='stars', length_unit=units.AU, save=False, save_path=''):
-    """
-    Plots histogram of nearest neighbor distances with relevant physical scales.
-
-    Parameters:
-    ----------
-    distances : Amuse quantity array
-        Array of nearest neighbor distances.
-    num_bins : int
-        Number of bins for the histogram.
-    softening_length : Amuse quantity
-        Plummer softening length (epsilon) used in the simulation.
-    stellar_radius : Amuse quantity, optional
-        Typical stellar radius for reference. Default is 0.
-    particle_type : str, optional
-        Type of particles being analyzed ('stars', 'gas', etc.). Default is 'stars'.
-    length_unit : Amuse unit, optional
-        Unit for distance axis. Default is units.AU.
-    save : bool, optional
-        If True, saves the figure instead of displaying. Default is False.
-    save_path : str, optional
-        Directory path for saving the figure. Default is empty string.
-
-    Returns:
-    -------
-    None
-        Displays or saves the figure.
-    """
-    # Extract numerical values in the specified unit
-    distances_vals = distances.value_in(length_unit)
-    min_distance = distances_vals.min()
-    max_distance = distances_vals.max()
-    mean_distance = distances_vals.mean()
-    stellar_radius_vals = stellar_radius.value_in(length_unit)
-    softening_vals = softening_length.value_in(length_unit)
-
-    # Create figure with two subplots
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4))
-
-    # Linear scale subplot
-    axes[0].hist(distances_vals, bins=num_bins, density=True, alpha=0.5, label=f'Bins = {num_bins}')
-    axes[0].axvline(x=min_distance, color='brown', linestyle='--',
-                    label=r'$d_{min}=$' + f'{np.round(min_distance, 1)}')
-    axes[0].axvline(x=max_distance, color='blue', linestyle='--',
-                    label=r'$d_{max}=$' + f'{np.round(max_distance, 1)}')
-    axes[0].axvline(x=mean_distance, color='goldenrod', linestyle='--',
-                    label=r'$d_{mean}=$' + f'{np.round(mean_distance, 1)}')
-    axes[0].axvline(x=stellar_radius_vals, color='black',
-                    label=r'$r_{star}=$' + f'{np.round(stellar_radius_vals, 3)}')
-    axes[0].axvline(x=softening_vals, color='green', linestyle='--',
-                    label=r'$\epsilon=$' + f'{np.round(softening_vals, 1)}')
-
-    axes[0].set_xlabel(f"Nearest Neighbor Distance [{length_unit}]")
-    axes[0].set_ylabel("Probability Density")
-    axes[0].set_title(f"{particle_type} NN Distance Histogram")
-    axes[0].legend()
-    axes[0].grid(True)
-
-    # Logarithmic scale subplot
-    axes[1].hist(distances_vals, bins=num_bins, density=True, alpha=0.5)
-    axes[1].axvline(x=min_distance, color='brown', linestyle='--')
-    axes[1].axvline(x=max_distance, color='blue', linestyle='--')
-    axes[1].axvline(x=mean_distance, color='goldenrod', linestyle='--')
-    axes[1].axvline(x=stellar_radius_vals, color='black',
-                    label=r'$r_{star}=$' + f'{np.round(stellar_radius_vals, 3)}')
-    axes[1].axvline(x=softening_vals, color='green', linestyle='--')
-    axes[1].set_xlim(left=min(softening_vals, stellar_radius_vals) / 2)
-
-    axes[1].set_xlabel(f"Nearest Neighbor Distance [{length_unit}]")
-    axes[1].set_title("Logarithmic Scale")
-    axes[1].set_xscale('log')
-    axes[1].grid(True)
-
-    plt.tight_layout()
-
-    if save:
-        plt.savefig(save_path + f'{particle_type}_hist_distances.png', dpi=300)
-        plt.close()
-    else:
-        plt.show()
-        plt.close()
-
-
-def _compute_softened_gravitational_acceleration(distance, softening_length, mass):
-    """
-    Computes the softened gravitational acceleration between two masses.
-
-    Parameters:
-    ----------
-    distance : Amuse quantity
-        Distance between the two particles.
-    softening_length : Amuse quantity
-        Plummer softening length (epsilon).
-    mass : Amuse quantity
-        Mass of the particle causing the acceleration.
-
-    Returns:
-    -------
-    Amuse quantity
-        Gravitational acceleration with softening (units: m/s^2).
-    """
-    gravitational_constant = constants.G
-    distance_squared = distance ** 2 + softening_length ** 2
-    return (gravitational_constant * mass * distance / (distance_squared ** (3 / 2))).in_(units.m * units.s ** -2)
-
-
-def plot_softened_acceleration(distances, min_distance, mean_distance, stellar_radius, softening_length,
-                               particle_mass, save=False, save_path=''):
-    """
-    Plots the gravitational acceleration as a function of distance, comparing
-    softened and unsoftened (Newtonian) profiles.
-
-    Parameters:
-    ----------
-    distances : Amuse quantity array
-        Array of distances at which to evaluate the acceleration.
-    min_distance : float
-        Minimum nearest neighbor distance (in AU) for reference line.
-    mean_distance : float
-        Mean nearest neighbor distance (in AU) for reference line.
-    stellar_radius : Amuse quantity
-        Typical stellar radius for reference.
-    softening_length : Amuse quantity
-        Plummer softening length (epsilon).
-    particle_mass : Amuse quantity
-        Mass of the particle used for acceleration calculation.
-    save : bool, optional
-        If True, saves the figure instead of displaying. Default is False.
-    save_path : str, optional
-        Directory path for saving the figure. Default is empty string.
-
-    Returns:
-    -------
-    None
-        Displays or saves the figure.
-    """
-    # Compute accelerations with and without softening
-    accelerated_softened = _compute_softened_gravitational_acceleration(
-        distances, softening_length, particle_mass
-    ).value_in(units.m * units.s ** -2)
-
-    accelerated_unsoftened = _compute_softened_gravitational_acceleration(
-        distances, softening_length * 0, particle_mass
-    ).value_in(units.m * units.s ** -2)
-
-    # Extract values in AU for plotting
-    distance_vals = distances.value_in(units.AU)
-    softening_vals = softening_length.value_in(units.AU)
-    stellar_radius_vals = stellar_radius.value_in(units.AU)
-    softening_over_sqrt2 = softening_vals / np.sqrt(2)
-
-    # Create figure with two subplots
-    fig, axes = plt.subplots(1, 2, figsize=(12, 3))
-
-    # Linear scale subplot
-    axes[0].plot(distance_vals, accelerated_softened, color='blue', label='With softening')
-    axes[0].plot(distance_vals, accelerated_unsoftened, color='indigo', label='Newtonian (no softening)')
-    axes[0].axvline(x=min_distance, color='brown', linestyle='--',
-                    label=r'$d_{min}=$' + f'{np.round(min_distance, 1)}')
-    axes[0].axvline(x=mean_distance, color='goldenrod', linestyle='--',
-                    label=r'$d_{mean}=$' + f'{np.round(mean_distance, 1)}')
-    axes[0].axvline(x=stellar_radius_vals, color='black',
-                    label=r'$r_{star}=$' + f'{np.round(stellar_radius_vals, 3)}')
-    axes[0].axvline(x=softening_vals, color='green', linestyle='--',
-                    label=r'$\epsilon=$' + f'{np.round(softening_vals, 1)}')
-    axes[0].axvline(x=softening_over_sqrt2, color='green',
-                    label=r'$\frac{\epsilon}{\sqrt{2}}$')
-    axes[0].set_ylim(0, accelerated_softened.max() * 1.5)
-    axes[0].set_xlim(0, min_distance * 2)
-
-    axes[0].set_xlabel("Distance [AU]")
-    axes[0].set_ylabel("Acceleration [m/s²]")
-    axes[0].set_title("Particle-Particle Acceleration")
-    axes[0].legend()
-    axes[0].grid(True)
-
-    # Logarithmic scale subplot
-    axes[1].plot(distance_vals, accelerated_softened, color='blue')
-    axes[1].plot(distance_vals, accelerated_unsoftened, color='indigo')
-    axes[1].axvline(x=min_distance, color='brown', linestyle='--')
-    axes[1].axvline(x=mean_distance, color='goldenrod', linestyle='--')
-    axes[1].axvline(x=stellar_radius_vals, color='black')
-    axes[1].axvline(x=softening_vals, color='green', linestyle='--')
-    axes[1].axvline(x=softening_over_sqrt2, color='green')
-    axes[1].set_xlim(left=min(softening_vals, stellar_radius_vals) / 2)
-    axes[1].set_ylim(0, accelerated_softened.max() * 1.5)
-    axes[1].set_xscale('log')
-    axes[1].set_xlabel("Log Distance [AU]")
-    axes[1].grid(True)
-
-    plt.tight_layout()
-
-    if save:
-        plt.savefig(save_path + 'acceleration_softening.png', dpi=300)
-        plt.close()
-    else:
-        plt.show()
-        plt.close()
