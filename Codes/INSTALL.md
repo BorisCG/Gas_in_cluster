@@ -113,14 +113,8 @@ interactively.
 `kick_gpu.so`. Both files must exist in `Codes/Bridge/` before the bridge or
 the coupled driver can be imported.
 
-The compiled bridge extensions are built from external third-party sources.
-Those sources are not part of this repository (permission is pending), and
-the compiled `.so` files are excluded by `Codes/Bridge/.gitignore`. Do not add
-the third-party sources or compiled artifacts to Git. On the original cluster,
-the ignored local script `Codes/Bridge/compile.sh` holds the
-environment-specific build commands; use it or the external source
-documentation when you have access to those sources. Only the Python interface
-in `Codes/Bridge/Bridge.py` is documented in this repository.
+The compiled bridge extensions are built from external third-party sources;
+permission is pending.
 
 ## Running a simulation
 
@@ -171,5 +165,4 @@ mpirun -n 1 --oversubscribe \
 ```
 
 The `export` lines configure OpenMP and OpenMPI; `mpirun` allows MPI-parallel
-runs when the script supports them. Keep outputs outside `Analysis/output/`
-unless you intentionally want to write produced analysis files there.
+runs when the script supports them.
