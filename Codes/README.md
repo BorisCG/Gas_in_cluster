@@ -12,13 +12,31 @@ Detailed per-module documentation is in `docs/codes/`:
 - `docs/codes/bridge.md`
 - `docs/codes/newtiger.md`
 
+Installation instructions are in `INSTALL.md`.
+
+## Method overview
+
+- `Gravity` wraps an initialized AMUSE N-body code (`ph4`) and manages
+  collisions between stars that have a physical radius. It detects and merges
+  colliding stars using a sticky-sphere model, conserving total mass and
+  linear momentum and rescaling the surviving radius.
+- `Ph4Gravity` drives a standalone PH4 star cluster through `Gravity` and adds
+  escape checking. Escaping stars are marked (`escaped = True`) and logged to
+  `sim_data/escaping_info.csv`; with `--ConserveEscaped 1` they remain in the
+  simulation as tagged particles, while `--ConserveEscaped 0` selects removal.
+- `NewBridgeGasStars` in `Codes/Bridge/NewTiger.py` couples `Gravity` (stars)
+  with AMUSE Fi (SPH gas) using the `Bridge` kick-drift-kick scheme (a
+  second-order leapfrog integrator). Each bridge step applies a half kick,
+  drifts both codes independently, and applies the trailing half kick. It also
+  performs escape checking and updates a global adaptive timestep from the gas
+  free-fall time and gas-star coupling timescales.
+
 ## Contents
 
 | File | Role |
 | --- | --- |
 | `gas_stars_plummer.py` | Generates Plummer gas and star initial conditions and writes `gas_0` and `stars_0`. |
 | `Fi_gas.py` | Standalone SPH gas driver (`NewGasCode`) using AMUSE `fi`; writes `gas_0`, `gas_<N>`, and gas metadata. |
-| `Fi_gas_v2.py` | Older gas variant, not part of the active path. |
 | `Ph4_Gravity.py` | Standalone N-body star cluster driver (`Ph4Gravity`) using AMUSE `ph4` through `Gravity`. |
 | `Gravity.py` | Adapter around an initialized AMUSE gravity code with sticky-sphere collision handling. |
 | `core_center_vel.py` | Density-weighted core center and velocity helper. |
@@ -28,21 +46,27 @@ Detailed per-module documentation is in `docs/codes/`:
 
 ## Environment and dependencies
 
-Run AMUSE scripts through the AMUSE launcher, not with the system `python3`:
+The simulation code requires Python 3 and AMUSE with the `fi` (SPH) and `ph4`
+(N-body) community codes available. Follow `INSTALL.md` to install the
+prerequisites, build AMUSE `v2023.4.0`, and prepare the bridge extensions.
+
+Run AMUSE scripts through the `amuse.sh` launcher produced by the AMUSE build,
+not through the system `python3`. The path below is a placeholder for your
+AMUSE installation:
 
 ```bash
-/home/boris/amuse/amuse.sh file.py [options]
+/path/to/amuse/amuse.sh file.py [options]
 ```
 
-The launcher adds the AMUSE sources to `PYTHONPATH`, keeps any existing
-`PYTHONPATH` entries, and runs `/home/boris/Amuse-env/bin/python`.
+The launcher adds the AMUSE sources to `PYTHONPATH`, preserves existing
+`PYTHONPATH` entries, and runs the Python interpreter used for the AMUSE
+build.
 
 The coupled bridge requires the compiled extensions in `Codes/Bridge/`
 (`kick_f` and `kick_gpu.so`). They are external, third-party artifacts not
 tracked by this repository, and only the Python interface in
 `Codes/Bridge/Bridge.py` is documented here. Importing `Bridge` requires both
-extensions to be present. A local, ignored build script may be used on the
-cluster to rebuild them.
+extensions to be present. See `INSTALL.md` for their installation boundary.
 
 Working-directory and import requirements:
 
@@ -122,11 +146,11 @@ unit named in the help text. Print the authoritative list with `--help`:
 
 ```bash
 cd /path/to/Gas_in_cluster
-PYTHONPATH=. /home/boris/amuse/amuse.sh Codes/Bridge/NewTiger.py --help
+PYTHONPATH=. /path/to/amuse/amuse.sh Codes/Bridge/NewTiger.py --help
 
 cd Codes
-/home/boris/amuse/amuse.sh Ph4_Gravity.py --help
-/home/boris/amuse/amuse.sh Fi_gas.py --help
+/path/to/amuse/amuse.sh Ph4_Gravity.py --help
+/path/to/amuse/amuse.sh Fi_gas.py --help
 ```
 
 ### Coupled bridge: `Codes/Bridge/NewTiger.py`
@@ -157,13 +181,14 @@ Common options and defaults from `new_option_parser()`:
 | `--iter_restart` | `200` | Maximum KDK iterations before a code restart. |
 | `--random_seed` | `2025` | NumPy random seed. |
 
-Small illustrative run. Use test-sized values and `/tmp/opencode/` for smoke
-tests; production runs use larger `Ngas`/`Nstars` and longer `tend`:
+Small illustrative run. Use test-sized values and a scratch directory such as
+`/tmp/gas_in_cluster_smoke/` for smoke tests; production runs use larger
+`Ngas`/`Nstars` and longer `tend`:
 
 ```bash
 cd /path/to/Gas_in_cluster
-PYTHONPATH=. /home/boris/amuse/amuse.sh Codes/Bridge/NewTiger.py \
-  --path /tmp/opencode/newtiger_smoke/ \
+PYTHONPATH=. /path/to/amuse/amuse.sh Codes/Bridge/NewTiger.py \
+  --path /tmp/gas_in_cluster_smoke/newtiger/ \
   --Mtot 100 --rscale 0.001 --gasfrac 0.1 \
   --Ngas 20 --Nstars 20 --rstars 50 \
   --tend 0.001 --dt_snap 0.0005 --dt_bridge 0.0005 \
@@ -195,8 +220,8 @@ Example:
 
 ```bash
 cd /path/to/Gas_in_cluster/Codes
-/home/boris/amuse/amuse.sh Ph4_Gravity.py \
-  --path /tmp/opencode/ph4_smoke/ \
+/path/to/amuse/amuse.sh Ph4_Gravity.py \
+  --path /tmp/gas_in_cluster_smoke/ph4/ \
   --Mtot 100 --rscale 0.001 --Nstars 20 --rstars 50 \
   --tend 0.001 --dt_output 0.001 --dt_snap 0.0005
 ```
@@ -222,8 +247,8 @@ Example:
 
 ```bash
 cd /path/to/Gas_in_cluster/Codes
-/home/boris/amuse/amuse.sh Fi_gas.py \
-  --path /tmp/opencode/fi_smoke/ \
+/path/to/amuse/amuse.sh Fi_gas.py \
+  --path /tmp/gas_in_cluster_smoke/fi/ \
   --Mtot 100 --rscale 0.001 --Ngas 20 \
   --tend 0.001 --dt_snap 0.0005
 ```
@@ -250,16 +275,16 @@ call returns when needed.
 ## Tests
 
 The standalone tests use small systems, write to temporary directories under
-`/tmp/opencode/`, and remove their output afterwards:
+`/tmp/`, and remove their output afterwards:
 
 ```bash
 cd /path/to/Gas_in_cluster
-/home/boris/amuse/amuse.sh Codes/test/test_gravity.py
-/home/boris/amuse/amuse.sh Codes/test/test_ph4.py
-/home/boris/amuse/amuse.sh Codes/test/test_bridge.py
-/home/boris/amuse/amuse.sh Codes/test/test_bridge_sync.py
+/path/to/amuse/amuse.sh Codes/test/test_gravity.py
+/path/to/amuse/amuse.sh Codes/test/test_ph4.py
+/path/to/amuse/amuse.sh Codes/test/test_bridge.py
+/path/to/amuse/amuse.sh Codes/test/test_bridge_sync.py
 ```
 
 Do not run full simulations or cluster `submit_*.sh` scripts for routine
-checks. Keep scratch outputs under `/tmp/opencode/` and do not write into
+checks. Keep scratch outputs under `/tmp/` and do not write into
 `Analysis/output/`.

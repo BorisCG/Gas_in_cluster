@@ -31,6 +31,9 @@ Codes/Bridge/compile.sh
 # Local simulation test data
 Simulation/
 
+# Local older gas variant
+Codes/Fi_gas_v2.py
+
 # Sistema
 .DS_Store
 .idea/

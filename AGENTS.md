@@ -16,7 +16,6 @@ Data flow: `Codes` -> HDF5 snapshots + CSV info -> `Analysis` -> tables/figures.
 - `Codes/Gravity.py`            N-body wrapper used by the bridge
 - `Codes/gas_stars_plummer.py`  initial conditions (gas + stars)
 - `Codes/Fi_gas.py`             SPH gas code
-- `Codes/Fi_gas_v2.py`          older variant, not the active path
 - `Codes/Ph4_Gravity.py`        ph4 runs, collisions, ejections
 - `Codes/Bridge/NewTiger.py`    main coupling driver
 - `Codes/Bridge/Bridge.py`      low-level coupling routines
