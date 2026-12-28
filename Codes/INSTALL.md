@@ -125,12 +125,11 @@ in `Codes/Bridge/Bridge.py` is documented in this repository.
 ## Running a simulation
 
 From the repository root, keep both the repository root and `Codes/Bridge` on
-the import path. The script directory adds `Codes/Bridge`; setting `PYTHONPATH=.`
-adds the repository root:
+the import path. The script directory adds `Codes/Bridge`:
 
 ```bash
 cd /path/to/Gas_in_cluster
-PYTHONPATH=. /path/to/amuse/amuse.sh Codes/Bridge/NewTiger.py --help
+/path/to/amuse/amuse.sh Codes/Bridge/NewTiger.py --help
 ```
 
 For the standalone PH4 driver, run from `Codes/`:

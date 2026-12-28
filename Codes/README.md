@@ -74,9 +74,9 @@ Working-directory and import requirements:
   it from `Codes/` or keep `Codes/` on `sys.path`.
 - `NewTiger.py` imports `Codes.Gravity`, `Codes.gas_stars_plummer`,
   `Codes.core_center_vel`, and `Bridge`; both the repository root and
-  `Codes/Bridge` must be importable. From the repository root, set
-  `PYTHONPATH=.` and run `Codes/Bridge/NewTiger.py` (the script directory adds
-  `Codes/Bridge` automatically).
+  `Codes/Bridge` must be importable. From the repository root, run
+  `Codes/Bridge/NewTiger.py` (the script directory adds `Codes/Bridge`
+  automatically).
 - `Fi_gas.py` only needs the AMUSE environment.
 - `Codes/test/` scripts add the repository root, `Codes/`, and
   `Codes/Bridge/` to `sys.path` themselves; run them from the repository root.
@@ -127,8 +127,9 @@ initialize_gas_stars_plummer(
 ```
 
 - `path` must end with `/`.
-- Gas particle mass is `(total_mass / n_gas) * gas_fraction`.
-- Star particle mass is `(total_mass / n_stars) * (1 - gas_fraction)`.
+- Let `gas_mass = total_mass * gas_fraction` and
+  `stellar_mass = total_mass * (1 - gas_fraction)`. Gas particle mass is
+  `gas_mass / n_gas`, and star particle mass is `stellar_mass / n_stars`.
 - Stars receive radius `r_stars`; `converter` sets the n-body-to-SI mapping
   shared by both codes.
 - Writes `gas_0` and `stars_0` with timestamp `0 yr` and returns the two
@@ -146,7 +147,7 @@ unit named in the help text. Print the authoritative list with `--help`:
 
 ```bash
 cd /path/to/Gas_in_cluster
-PYTHONPATH=. /path/to/amuse/amuse.sh Codes/Bridge/NewTiger.py --help
+/path/to/amuse/amuse.sh Codes/Bridge/NewTiger.py --help
 
 cd Codes
 /path/to/amuse/amuse.sh Ph4_Gravity.py --help
@@ -187,7 +188,7 @@ Small illustrative run. Use test-sized values and a scratch directory such as
 
 ```bash
 cd /path/to/Gas_in_cluster
-PYTHONPATH=. /path/to/amuse/amuse.sh Codes/Bridge/NewTiger.py \
+/path/to/amuse/amuse.sh Codes/Bridge/NewTiger.py \
   --path /tmp/gas_in_cluster_smoke/newtiger/ \
   --Mtot 100 --rscale 0.001 --gasfrac 0.1 \
   --Ngas 20 --Nstars 20 --rstars 50 \
@@ -284,7 +285,3 @@ cd /path/to/Gas_in_cluster
 /path/to/amuse/amuse.sh Codes/test/test_bridge.py
 /path/to/amuse/amuse.sh Codes/test/test_bridge_sync.py
 ```
-
-Do not run full simulations or cluster `submit_*.sh` scripts for routine
-checks. Keep scratch outputs under `/tmp/` and do not write into
-`Analysis/output/`.
